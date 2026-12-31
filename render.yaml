@@ -1,18 +1,18 @@
-# Render Blueprint — 카드한눈 24시간 HTTPS 클라우드 배포 설정
+# Render Blueprint — 카드한눈 무료($0) HTTPS 클라우드 배포 설정 (결제 카드 등록 불필요)
 # 참고:
-# - 기본 설정은 영구 SQLite 디스크(1GB)를 사용하는 starter 플랜입니다 (Mac이 꺼져 있어도 24시간 상시 실행 + 데이터 영구 보관).
-# - 무료 체험(plan: free)으로 전환하려면 아래 plan을 free로 바꾸고 disk 블록을 제거하세요 (단, free 플랜은 15분 미사용 시 절전 및 재배포 시 DB 초기화됨).
+# - 기본 설정은 카드 등록 없이 바로 배포되는 free 플랜입니다.
+# - 추후 24시간 무절전 + 영구 SQLite 디스크가 필요하면 plan을 starter로 바꾸고 disk 블록(/var/data)을 추가하세요.
 services:
   - type: web
     name: card-glance-ledger
     runtime: docker
     dockerfilePath: ./Dockerfile
-    plan: starter
+    plan: free
     region: singapore
     healthCheckPath: /api/health
     envVars:
       - key: DB_PATH
-        value: /var/data/ledger.db
+        value: data/ledger.db
       - key: HOST
         value: 0.0.0.0
       - key: APP_ENV
@@ -22,7 +22,3 @@ services:
       - key: WEBHOOK_TOKEN
         generateValue: true
       # (선택) 배포 즉시 앱 PIN 잠금을 켜려면 Render 대시보드에서 APP_PIN (4~6자리 숫자) 환경변수를 추가하세요.
-    disk:
-      name: card-glance-data
-      mountPath: /var/data
-      sizeGB: 1
