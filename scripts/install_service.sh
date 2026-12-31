@@ -88,13 +88,17 @@ EOF
 
 UID_NUM="$(id -u)"
 
-# Unload any previous service instance cleanly
+# Unload any previous service instance cleanly and wait briefly for launchd teardown
 /bin/launchctl bootout "gui/${UID_NUM}/${LABEL}" 2>/dev/null || \
   /bin/launchctl unload "$PLIST_PATH" 2>/dev/null || true
+sleep 1
 
-# Bootstrap new LaunchAgent (with fallback to legacy load -w)
+# Bootstrap new LaunchAgent (with fallback to kickstart / legacy load -w)
 if ! /bin/launchctl bootstrap "gui/${UID_NUM}" "$PLIST_PATH" 2>/dev/null; then
-  /bin/launchctl load -w "$PLIST_PATH"
+  sleep 1
+  /bin/launchctl bootstrap "gui/${UID_NUM}" "$PLIST_PATH" 2>/dev/null || \
+    /bin/launchctl kickstart -k "gui/${UID_NUM}/${LABEL}" 2>/dev/null || \
+    /bin/launchctl load -w "$PLIST_PATH"
 fi
 
 sleep 2
