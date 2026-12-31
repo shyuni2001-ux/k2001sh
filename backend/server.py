@@ -1053,7 +1053,8 @@ class LedgerRequestHandler(BaseHTTPRequestHandler):
         stats = self.server.db.get_meta_stats()
         base_url, is_cloud = self._get_public_base_url()
         webhook_url_local = f"{base_url}/api/sms"
-        ocr_caps = get_ocr_capabilities(self.server.db.db_path.parent)
+        gemini_key = self.server.db.get_gemini_api_key()
+        ocr_caps = get_ocr_capabilities(self.server.db.db_path.parent, gemini_api_key=gemini_key)
         storage_backend = getattr(self.server.db, "storage_backend", "sqlite")
         persistent_db = storage_backend == "postgresql" or not is_cloud
         self._send_json(
@@ -1076,6 +1077,7 @@ class LedgerRequestHandler(BaseHTTPRequestHandler):
                 "policy_feed_url": settings["policy_feed_url"],
                 "pin_enabled": settings["pin_enabled"],
                 "pin_length": settings["pin_length"],
+                "gemini_ocr_enabled": settings["gemini_ocr_enabled"],
                 "ocr_available": ocr_caps["available"],
                 "ocr_engine": ocr_caps["engine"],
                 "demo_mode": stats["demo_mode"],
@@ -1272,6 +1274,7 @@ class LedgerRequestHandler(BaseHTTPRequestHandler):
     def _handle_sms_ocr(self, params: dict[str, list[str]]) -> None:
         images, auto_save, received_at = self._extract_ocr_request(params)
         data_dir = self.server.db.db_path.parent
+        gemini_key = self.server.db.get_gemini_api_key()
 
         raw_texts: list[dict[str, Any]] = []
         result_items: list[dict[str, Any]] = []
@@ -1289,6 +1292,7 @@ class LedgerRequestHandler(BaseHTTPRequestHandler):
                 mime_type=mime_type,
                 received_at=received_at,
                 data_dir=data_dir,
+                gemini_api_key=gemini_key,
             )
             if not ocr_res.get("ok"):
                 err_text = str(ocr_res.get("error") or "OCR 처리 실패")
@@ -1419,6 +1423,203 @@ class LedgerRequestHandler(BaseHTTPRequestHandler):
             payload["warnings"] = ocr_errors
         self._send_json(HTTPStatus.OK, payload)
 
+    @staticmethod
+    def _parse_delimited_fallback_lines(
+        text: str,
+        received_at: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Parse simple CSV/TSV/pipe/space-separated user-typed lines (e.g. '2026-12-31, 스타벅스, 6500, 신한카드')."""
+        if not text or not text.strip():
+            return []
+
+        ref_dt = dt.datetime.now()
+        if received_at:
+            try:
+                ref_dt = dt.datetime.fromisoformat(str(received_at).strip().replace(" ", "T").rstrip("Z"))
+            except ValueError:
+                pass
+
+        issuer_keywords: list[tuple[str, str]] = [
+            ("신한", "신한카드"),
+            ("삼성", "삼성카드"),
+            ("현대", "현대카드"),
+            ("국민", "KB국민카드"),
+            ("kb", "KB국민카드"),
+            ("우리", "우리카드"),
+            ("하나", "하나카드"),
+            ("롯데", "롯데카드"),
+            ("농협", "NH농협카드"),
+            ("nh", "NH농협카드"),
+            ("bc", "BC카드"),
+            ("비씨", "BC카드"),
+            ("카카오뱅크", "카카오뱅크"),
+            ("카뱅", "카카오뱅크"),
+            ("토스뱅크", "토스뱅크"),
+            ("토스", "토스뱅크"),
+            ("기업", "IBK기업은행"),
+            ("ibk", "IBK기업은행"),
+            ("씨티", "씨티카드"),
+            ("현금영수증", "기타카드"),
+        ]
+        date_full_re = re.compile(r"^(\d{4})[-./](\d{1,2})[-./](\d{1,2})(?:[T\s]+(\d{1,2}):(\d{2}))?$")
+        date_short_re = re.compile(r"^(\d{1,2})[/.](\d{1,2})(?:\s+(\d{1,2}):(\d{2}))?$")
+        time_only_re = re.compile(r"^(\d{1,2}):(\d{2})$")
+        amt_re = re.compile(r"^([+-]?\d{1,3}(?:,\d{3})+|[+-]?\d{3,9})\s*원?$")
+        inst_re = re.compile(r"^(\d{1,2})개월(?:할부)?$")
+        header_words = {"날짜", "일자", "거래일", "date", "가맹점", "사용처", "merchant", "금액", "amount", "카드", "카드사"}
+
+        def _detect_issuer_token(tok: str) -> str | None:
+            low = tok.strip().lower()
+            for kw, canonical in issuer_keywords:
+                if kw in low:
+                    return canonical
+            return None
+
+        results: list[dict[str, Any]] = []
+        seen_hashes: set[str] = set()
+
+        for raw_line in text.splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#"):
+                continue
+
+            # Determine delimiter (CSV / TSV / pipe / multi-space / space)
+            if "\t" in line:
+                parts = [p.strip() for p in line.split("\t") if p.strip()]
+            elif "|" in line:
+                parts = [p.strip() for p in line.split("|") if p.strip()]
+            elif "," in line and not re.fullmatch(r".*\d,\d{3}.*", line.replace(", ", " ")):
+                # Avoid splitting thousand-separator commas like '6,500'
+                parts = [p.strip() for p in re.split(r",(?!\d{3}(?:\D|$))", line) if p.strip()]
+            else:
+                parts = [p.strip() for p in re.split(r"\s+", line) if p.strip()]
+
+            if len(parts) < 2:
+                continue
+            if all(p.lower() in header_words for p in parts[:3]):
+                continue
+
+            tx_year, tx_month, tx_day = ref_dt.year, ref_dt.month, ref_dt.day
+            tx_hour, tx_min = 12, 0
+            has_date = False
+            raw_amount: int | None = None
+            is_cancel = any(k in line for k in ("취소", "승인취소", "결제취소", "환불"))
+            card_company: str | None = None
+            installment_months = 0
+            merchant_parts: list[str] = []
+
+            for tok in parts:
+                m_full = date_full_re.match(tok)
+                if m_full and not has_date:
+                    y, mo, d = int(m_full.group(1)), int(m_full.group(2)), int(m_full.group(3))
+                    if 1 <= mo <= 12 and 1 <= d <= 31:
+                        tx_year, tx_month, tx_day = y, mo, d
+                        if m_full.group(4) and m_full.group(5):
+                            tx_hour, tx_min = int(m_full.group(4)), int(m_full.group(5))
+                        has_date = True
+                        continue
+
+                m_short = date_short_re.match(tok)
+                if m_short and not has_date:
+                    mo, d = int(m_short.group(1)), int(m_short.group(2))
+                    if 1 <= mo <= 12 and 1 <= d <= 31:
+                        tx_month, tx_day = mo, d
+                        if m_short.group(3) and m_short.group(4):
+                            tx_hour, tx_min = int(m_short.group(3)), int(m_short.group(4))
+                        has_date = True
+                        continue
+
+                m_time = time_only_re.match(tok)
+                if m_time:
+                    h, mi = int(m_time.group(1)), int(m_time.group(2))
+                    if 0 <= h <= 23 and 0 <= mi <= 59:
+                        tx_hour, tx_min = h, mi
+                        continue
+
+                m_inst = inst_re.match(tok)
+                if m_inst:
+                    installment_months = int(m_inst.group(1))
+                    continue
+                if tok in ("일시불", "승인", "결제", "신용", "체크", "체크카드", "신용카드", "현금영수증"):
+                    continue
+
+                m_amt = amt_re.match(tok)
+                if m_amt and raw_amount is None:
+                    num_str = m_amt.group(1).replace(",", "")
+                    try:
+                        num_val = int(num_str)
+                    except ValueError:
+                        num_val = 0
+                    if abs(num_val) >= 100:
+                        raw_amount = abs(num_val)
+                        continue
+
+                issuer = _detect_issuer_token(tok)
+                if issuer and card_company is None and len(tok) <= 12:
+                    card_company = issuer
+                    continue
+
+                merchant_parts.append(tok)
+
+            merchant = " ".join(merchant_parts).strip()
+            if not merchant or raw_amount is None:
+                continue
+
+            # Guard: require either a date, a card company, '원', or a comma in amount to avoid random chat sentences
+            if not (has_date or card_company or "원" in line or re.search(r"\d,\d{3}", line)):
+                continue
+
+            resolved_card = card_company or "기타카드"
+            tx_type = "cancel" if is_cancel else "approval"
+            signed_amount = -raw_amount if is_cancel else raw_amount
+            category = classify_category(merchant)
+            payment_method = detect_payment_method(line, resolved_card)
+            tax_special_type = classify_tax_special_type(merchant, category)
+            try:
+                tx_dt = dt.datetime(tx_year, tx_month, tx_day, tx_hour, tx_min, 0).strftime("%Y-%m-%dT%H:%M:%S")
+            except ValueError:
+                tx_dt = ref_dt.strftime("%Y-%m-%dT%H:%M:%S")
+
+            norm_key = "|".join(
+                [
+                    resolved_card.lower(),
+                    str(raw_amount),
+                    tx_type,
+                    " ".join(merchant.lower().split()),
+                    tx_dt[:16],
+                ]
+            )
+            dedup_hash = hashlib.sha256(norm_key.encode("utf-8")).hexdigest()
+            if dedup_hash in seen_hashes:
+                continue
+            seen_hashes.add(dedup_hash)
+
+            results.append(
+                {
+                    "parsed": True,
+                    "card_company": resolved_card,
+                    "card_last4": None,
+                    "amount": signed_amount,
+                    "raw_amount": raw_amount,
+                    "currency": "KRW",
+                    "merchant": merchant,
+                    "category": category,
+                    "tx_type": tx_type,
+                    "installment_months": installment_months,
+                    "accumulated_amount": None,
+                    "tx_datetime": tx_dt,
+                    "raw_sms": line,
+                    "sender": "",
+                    "dedup_hash": dedup_hash,
+                    "confidence": 0.85,
+                    "error": None,
+                    "payment_method": payment_method,
+                    "tax_special_type": tax_special_type,
+                }
+            )
+
+        return results
+
     def _handle_sms_parse_multi(self) -> None:
         body = self._read_json_body()
         text = str(body.get("text") or "")
@@ -1431,7 +1632,53 @@ class LedgerRequestHandler(BaseHTTPRequestHandler):
                 auto_save = bool(val)
         received_at = str(body["received_at"]).strip() if body.get("received_at") else None
 
-        parsed_list = parse_multi_card_sms(text, received_at=received_at)
+        # Route explicit delimited rows (CSV/TSV/pipe without [Web발신]) directly to delimited parser
+        # so OCR normalizers don't misinterpret '|' before digits as '1'.
+        delim_lines: list[str] = []
+        sms_lines: list[str] = []
+        for raw_ln in text.splitlines():
+            s = raw_ln.strip()
+            is_delim = bool(
+                s
+                and "[Web발신]" not in s
+                and "[WEB발신]" not in s
+                and (
+                    "\t" in s
+                    or s.count("|") >= 2
+                    or (len([p for p in re.split(r",(?!\d{3}(?:\D|$))", s) if p.strip()]) >= 3)
+                )
+            )
+            if is_delim:
+                delim_lines.append(raw_ln)
+            else:
+                sms_lines.append(raw_ln)
+
+        parsed_list: list[dict[str, Any]] = []
+        seen_hashes: set[str] = set()
+
+        def _append_unique(items: list[dict[str, Any]]) -> None:
+            for item in items:
+                h = str(item.get("dedup_hash") or "")
+                dup_in_list = any(
+                    p.get("raw_amount") == item.get("raw_amount")
+                    and str(p.get("merchant") or "").strip().lower() == str(item.get("merchant") or "").strip().lower()
+                    and str(p.get("tx_datetime") or "")[:10] == str(item.get("tx_datetime") or "")[:10]
+                    for p in parsed_list
+                )
+                if dup_in_list or (h and h in seen_hashes):
+                    continue
+                if h:
+                    seen_hashes.add(h)
+                parsed_list.append(item)
+
+        if delim_lines:
+            _append_unique(self._parse_delimited_fallback_lines("\n".join(delim_lines), received_at=received_at))
+        if sms_lines:
+            sms_blob = "\n".join(sms_lines)
+            primary = list(parse_multi_card_sms(sms_blob, received_at=received_at))
+            _append_unique(primary)
+            if not primary:
+                _append_unique(self._parse_delimited_fallback_lines(sms_blob, received_at=received_at))
         result_items: list[dict[str, Any]] = []
         created_count = 0
         duplicate_count = 0

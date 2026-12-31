@@ -4031,3 +4031,59 @@ body.app-locked #app {
   color: var(--text-secondary);
   line-height: 1.48;
 }
+
+/* ================= 3-WAY SIMULATOR SUB-TABS & BULK TEXT UPLOAD ================= */
+.sim-subtab-control .segment-btn {
+  font-size: 13px;
+}
+
+.sim-subtab-panel {
+  display: none;
+  flex-direction: column;
+  gap: 14px;
+  animation: fade-in 0.16s ease;
+}
+
+.sim-subtab-panel.active {
+  display: flex;
+}
+
+.bulk-tip-banner {
+  margin: 10px 0 14px;
+  padding: 11px 13px;
+  border-radius: 14px;
+  background: var(--accent-soft);
+  border: 1px solid rgba(49, 130, 246, 0.22);
+  color: var(--text-primary);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.bulk-actions-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.bulk-actions-row button {
+  padding: 11px 12px;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.ocr-ai-hint {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--warn-soft);
+  color: var(--text-primary);
+  font-size: 12px;
+  line-height: 1.48;
+}
+
+.compact-del-btn {
+  height: 40px;
+  padding: 0 12px;
+  font-size: 13px;
+  white-space: nowrap;
+}

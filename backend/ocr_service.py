@@ -8,6 +8,8 @@ Tier 3: Tesseract OCR (TSV visual-row reconstruction + tall-image tiling + multi
 from __future__ import annotations
 
 import base64
+import datetime as dt
+import hashlib
 import json
 import os
 import shutil
@@ -41,10 +43,14 @@ def _find_tesseract() -> str | None:
     return shutil.which("tesseract")
 
 
-def get_ocr_capabilities(data_dir: Path | str | None = None) -> dict[str, Any]:
+def get_ocr_capabilities(
+    data_dir: Path | str | None = None,
+    gemini_api_key: str | None = None,
+) -> dict[str, Any]:
     """Report available OCR engines in priority order."""
     engines: list[str] = []
-    if (os.environ.get("GEMINI_API_KEY") or "").strip():
+    resolved_gemini = (gemini_api_key or "").strip() or (os.environ.get("GEMINI_API_KEY") or "").strip()
+    if resolved_gemini:
         engines.append("gemini_vision")
     if _find_swiftc() and MAC_OCR_SWIFT_PATH.is_file():
         engines.append("macos_vision")
@@ -106,10 +112,231 @@ def _guess_mime_type(filename: str = "", mime_type: str = "", image_bytes: bytes
 
 
 # ------------------------------------------------------------------
-# Tier 1: Gemini Vision REST API (optional)
+# Tier 1: Gemini Vision REST API (optional, structured JSON + raw text)
 # ------------------------------------------------------------------
-def _extract_via_gemini(image_bytes: bytes, filename: str = "", mime_type: str = "") -> str | None:
-    api_key = (os.environ.get("GEMINI_API_KEY") or "").strip()
+def _normalize_gemini_datetime(val: Any, received_at: str | None = None) -> str:
+    text = str(val or "").strip().replace(" ", "T")
+    if text.endswith("Z"):
+        text = text[:-1]
+    if "+" in text[10:]:
+        text = text.split("+", 1)[0]
+    if len(text) == 10:
+        text = f"{text}T00:00:00"
+    elif len(text) == 16:
+        text = f"{text}:00"
+    try:
+        return dt.datetime.fromisoformat(text).strftime("%Y-%m-%dT%H:%M:%S")
+    except ValueError:
+        pass
+    if received_at:
+        try:
+            ref = str(received_at).strip().replace(" ", "T").rstrip("Z")
+            if "+" in ref[10:]:
+                ref = ref.split("+", 1)[0]
+            return dt.datetime.fromisoformat(ref).strftime("%Y-%m-%dT%H:%M:%S")
+        except ValueError:
+            pass
+    return dt.datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
+
+
+def _normalize_gemini_transactions(
+    payload: Any,
+    received_at: str | None = None,
+) -> tuple[str, list[dict[str, Any]]]:
+    """Validate and convert Gemini Vision structured JSON into parse_card_sms-shaped dicts."""
+    from backend.sms_parser import (
+        CATEGORIES,
+        classify_category,
+        classify_tax_special_type,
+        detect_payment_method,
+    )
+
+    if not isinstance(payload, dict):
+        return "", []
+
+    raw_text = str(payload.get("raw_text") or "").strip()
+    tx_list = payload.get("transactions")
+    if not isinstance(tx_list, list):
+        return raw_text, []
+
+    valid_categories = set(CATEGORIES)
+    results: list[dict[str, Any]] = []
+    seen_hashes: set[str] = set()
+
+    for item in tx_list:
+        if not isinstance(item, dict):
+            continue
+        merchant = str(item.get("merchant") or "").strip()
+        if not merchant:
+            continue
+
+        amt_raw = item.get("amount")
+        if amt_raw is None:
+            continue
+        try:
+            if isinstance(amt_raw, str):
+                amt_clean = amt_raw.replace(",", "").replace("원", "").strip()
+                amt_num = int(round(float(amt_clean)))
+            else:
+                amt_num = int(round(float(amt_raw)))
+        except (TypeError, ValueError):
+            continue
+
+        raw_amount = abs(amt_num)
+        if raw_amount <= 0:
+            continue
+
+        tx_type_raw = str(item.get("tx_type") or "").strip().lower()
+        if tx_type_raw in ("approval", "cancel"):
+            tx_type = tx_type_raw
+        else:
+            tx_type = "cancel" if amt_num < 0 else "approval"
+        signed_amount = -raw_amount if tx_type == "cancel" else raw_amount
+
+        card_company = str(item.get("card_company") or "기타카드").strip() or "기타카드"
+        pm_raw = str(item.get("payment_method") or "").strip().lower()
+        if pm_raw in ("credit", "debit", "cash_receipt"):
+            payment_method = pm_raw
+        else:
+            payment_method = detect_payment_method(card_company, card_company)
+
+        cat_raw = str(item.get("category") or "").strip()
+        category = cat_raw if cat_raw in valid_categories else classify_category(merchant)
+        tax_special_type = classify_tax_special_type(merchant, category)
+
+        try:
+            installment_months = max(0, int(item.get("installment_months") or 0))
+        except (TypeError, ValueError):
+            installment_months = 0
+
+        tx_datetime = _normalize_gemini_datetime(item.get("tx_datetime"), received_at=received_at)
+
+        norm_key = "|".join(
+            [
+                card_company.lower(),
+                str(raw_amount),
+                tx_type,
+                " ".join(merchant.lower().split()),
+                tx_datetime[:16],
+            ]
+        )
+        dedup_hash = hashlib.sha256(norm_key.encode("utf-8")).hexdigest()
+        if dedup_hash in seen_hashes:
+            continue
+        seen_hashes.add(dedup_hash)
+
+        card_last4_raw = item.get("card_last4")
+        card_last4 = str(card_last4_raw).strip() if card_last4_raw else None
+        raw_sms = str(item.get("raw_line") or f"{card_company} {merchant} {signed_amount:,}원 {tx_datetime[:16]}")
+
+        results.append(
+            {
+                "parsed": True,
+                "card_company": card_company,
+                "card_last4": card_last4,
+                "amount": signed_amount,
+                "raw_amount": raw_amount,
+                "currency": "KRW",
+                "merchant": merchant,
+                "category": category,
+                "tx_type": tx_type,
+                "installment_months": installment_months,
+                "accumulated_amount": None,
+                "tx_datetime": tx_datetime,
+                "raw_sms": raw_sms,
+                "sender": "",
+                "dedup_hash": dedup_hash,
+                "confidence": 0.95,
+                "error": None,
+                "payment_method": payment_method,
+                "tax_special_type": tax_special_type,
+            }
+        )
+
+    return raw_text, results
+
+
+def _extract_structured_via_gemini(
+    image_bytes: bytes,
+    api_key: str,
+    filename: str = "",
+    mime_type: str = "",
+    received_at: str | None = None,
+) -> tuple[str, list[dict[str, Any]]] | None:
+    clean_key = str(api_key or "").strip()
+    if not clean_key:
+        return None
+
+    model = (os.environ.get("GEMINI_OCR_MODEL") or "gemini-2.5-flash").strip()
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={clean_key}"
+    resolved_mime = _guess_mime_type(filename, mime_type, image_bytes)
+    b64_data = base64.b64encode(image_bytes).decode("ascii")
+    today_iso = dt.date.today().isoformat()
+
+    prompt = (
+        f"오늘 날짜 기준({today_iso})으로 이 한국 카드 승인 문자 또는 카드사 앱 이용내역 스크린샷에서 "
+        "모든 카드 결제/취소 내역을 빠짐없이 추출해 JSON으로 반환하세요.\n"
+        "반드시 아래 JSON 스키마만 출력하세요:\n"
+        '{"raw_text": "이미지의 원문 텍스트 전체", '
+        '"transactions": [{"card_company": "신한카드|삼성카드|현대카드|KB국민카드|우리카드|하나카드|롯데카드|NH농협카드|BC카드|카카오뱅크|토스뱅크|IBK기업은행|씨티카드|기타카드", '
+        '"payment_method": "credit|debit|cash_receipt", '
+        '"merchant": "가맹점명", "amount": 6500, '
+        '"tx_type": "approval|cancel", "installment_months": 0, '
+        '"tx_datetime": "YYYY-MM-DDTHH:MM:SS", '
+        '"category": "식비|카페/간식|교통/주유|쇼핑|마트/편의점|의료/건강|문화/여가|구독/통신|여행/숙박|기타"}]}\n'
+        "주의: 카드앱 이용내역의 '-6,500원' 지출 표기는 취소가 아니라 approval(양수 6500)입니다. "
+        "명시적으로 '취소/승인취소/결제취소/환불'일 때만 tx_type='cancel'로 하세요. 총합계/잔액/누적금액은 거래로 넣지 마세요."
+    )
+    body = {
+        "contents": [
+            {
+                "parts": [
+                    {"text": prompt},
+                    {"inline_data": {"mime_type": resolved_mime, "data": b64_data}},
+                ]
+            }
+        ],
+        "generationConfig": {
+            "temperature": 0.0,
+            "responseMimeType": "application/json",
+        },
+    }
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(body).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=25.0) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+        data = json.loads(raw)
+        candidates = data.get("candidates") or []
+        if not candidates:
+            return None
+        parts = (candidates[0].get("content") or {}).get("parts") or []
+        texts = [str(p.get("text") or "") for p in parts if isinstance(p, dict) and p.get("text")]
+        joined = "\n".join(texts).strip()
+        if not joined:
+            return None
+        # Strip optional markdown code fences if present
+        if joined.startswith("```"):
+            joined = joined.strip("`")
+            if joined.lower().startswith("json"):
+                joined = joined[4:].strip()
+        parsed_json = json.loads(joined)
+        return _normalize_gemini_transactions(parsed_json, received_at=received_at)
+    except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError, KeyError, IndexError, ValueError):
+        return None
+
+
+def _extract_via_gemini(
+    image_bytes: bytes,
+    filename: str = "",
+    mime_type: str = "",
+    gemini_api_key: str | None = None,
+) -> str | None:
+    api_key = (gemini_api_key or "").strip() or (os.environ.get("GEMINI_API_KEY") or "").strip()
     if not api_key:
         return None
 
@@ -394,9 +621,9 @@ def _estimate_background_luminance(gray_img: Any) -> float:
     return float(statistics.median(samples)) if samples else 255.0
 
 
-def _preprocess_tile_image(tile_img: Any, invert: bool) -> Any:
+def _preprocess_tile_image(tile_img: Any, invert: bool, high_contrast: bool = False) -> Any:
     """Preprocess a single grayscale Pillow tile: invert if dark, upscale by width, autocontrast & sharpen."""
-    from PIL import Image, ImageFilter, ImageOps  # type: ignore[import-not-found]
+    from PIL import Image, ImageEnhance, ImageFilter, ImageOps  # type: ignore[import-not-found]
 
     gray = tile_img.convert("L")
     if invert:
@@ -412,14 +639,24 @@ def _preprocess_tile_image(tile_img: Any, invert: bool) -> Any:
             resample = getattr(getattr(Image, "Resampling", Image), "LANCZOS", Image.BICUBIC)
             gray = gray.resize((new_w, new_h), resample)
 
-    gray = ImageOps.autocontrast(gray, cutoff=1)
-    gray = gray.filter(ImageFilter.SHARPEN)
+    gray = ImageOps.autocontrast(gray, cutoff=2 if high_contrast else 1)
+    if high_contrast:
+        # Boost contrast & crispness so light/dark gray iPhone SMS bubbles (#E9E9EB / #262629) separate cleanly
+        gray = ImageEnhance.Contrast(gray).enhance(1.85)
+        unsharp = getattr(ImageFilter, "UnsharpMask", None)
+        if unsharp is not None:
+            gray = gray.filter(unsharp(radius=1.5, percent=150, threshold=3))
+        else:
+            gray = gray.filter(ImageFilter.SHARPEN)
+    else:
+        gray = gray.filter(ImageFilter.SHARPEN)
     return gray
 
 
 def _prepare_tesseract_tiles(
     src_path: str,
     invert_override: bool | None = None,
+    high_contrast: bool = False,
 ) -> tuple[list[str], bool]:
     """Slice tall images and preprocess tiles to temporary PNGs.
 
@@ -440,7 +677,7 @@ def _prepare_tesseract_tiles(
 
             tiles = _slice_tall_image(gray_full, tile_height=2200, overlap=240)
             for tile in tiles:
-                proc_tile = _preprocess_tile_image(tile, invert=should_invert)
+                proc_tile = _preprocess_tile_image(tile, invert=should_invert, high_contrast=high_contrast)
                 with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tf:
                     out_path = tf.name
                 proc_tile.save(out_path, format="PNG")
@@ -566,6 +803,7 @@ def _extract_transactions_via_tesseract_multipass(
     ext = _guess_image_ext(filename, mime_type, image_bytes)
     raw_tmp: str | None = None
     tile_paths: list[str] = []
+    hc_tile_paths: list[str] = []
     alt_tile_paths: list[str] = []
     try:
         with tempfile.NamedTemporaryFile(suffix=ext, delete=False) as tf:
@@ -587,12 +825,20 @@ def _extract_transactions_via_tesseract_multipass(
         # Pass 1: TSV visual-row reconstruction with PSM 6
         _consider(_ocr_tiles_with_tesseract(tile_paths, mode="tsv", psm=6))
 
-        # Pass 2 & 3: If fewer than 2 items found, also try TSV PSM 4 (variable-size column) and plain PSM 3
+        # Pass 2–4: If fewer than 2 items found, try TSV PSM 4, sparse TSV PSM 11, and plain PSM 3
         if len(best_items) < 2:
             _consider(_ocr_tiles_with_tesseract(tile_paths, mode="tsv", psm=4))
+            _consider(_ocr_tiles_with_tesseract(tile_paths, mode="tsv", psm=11))
             _consider(_ocr_tiles_with_tesseract(tile_paths, mode="plain", psm=3))
 
-        # Pass 4: If still 0 items found (dark/light header ambiguity), retry with flipped inversion
+        # Pass 5: High-contrast gray-bubble preprocessing (helps iPhone gray SMS bubbles)
+        if len(best_items) < 2:
+            hc_tile_paths, _ = _prepare_tesseract_tiles(raw_tmp, high_contrast=True)
+            _consider(_ocr_tiles_with_tesseract(hc_tile_paths, mode="tsv", psm=6))
+            if len(best_items) < 2:
+                _consider(_ocr_tiles_with_tesseract(hc_tile_paths, mode="tsv", psm=11))
+
+        # Pass 6: If still 0 items found (dark/light header ambiguity), retry with flipped inversion
         if len(best_items) == 0:
             alt_tile_paths, _ = _prepare_tesseract_tiles(raw_tmp, invert_override=not was_inverted)
             _consider(_ocr_tiles_with_tesseract(alt_tile_paths, mode="tsv", psm=6))
@@ -601,7 +847,7 @@ def _extract_transactions_via_tesseract_multipass(
 
         return best_text, best_items
     finally:
-        cleanup = set(tile_paths + alt_tile_paths + ([raw_tmp] if raw_tmp else []))
+        cleanup = set(tile_paths + hc_tile_paths + alt_tile_paths + ([raw_tmp] if raw_tmp else []))
         for path in cleanup:
             if path and os.path.exists(path):
                 try:
@@ -618,6 +864,7 @@ def extract_text_from_image(
     filename: str = "",
     mime_type: str = "",
     data_dir: Path | str | None = None,
+    gemini_api_key: str | None = None,
 ) -> tuple[str, str]:
     """Extract raw text from image bytes using the best available OCR tier.
 
@@ -628,9 +875,15 @@ def extract_text_from_image(
 
     errors: list[str] = []
 
-    # Tier 1: Gemini Vision (optional if GEMINI_API_KEY is configured)
-    if (os.environ.get("GEMINI_API_KEY") or "").strip():
-        text = _extract_via_gemini(image_bytes, filename=filename, mime_type=mime_type)
+    # Tier 1: Gemini Vision (optional if API key is configured in DB or env)
+    resolved_gemini = (gemini_api_key or "").strip() or (os.environ.get("GEMINI_API_KEY") or "").strip()
+    if resolved_gemini:
+        text = _extract_via_gemini(
+            image_bytes,
+            filename=filename,
+            mime_type=mime_type,
+            gemini_api_key=resolved_gemini,
+        )
         if text is not None:
             return text, "gemini_vision"
         errors.append("gemini_vision: 호출 실패")
@@ -666,8 +919,9 @@ def extract_transactions_from_image(
     mime_type: str = "",
     received_at: str | None = None,
     data_dir: Path | str | None = None,
+    gemini_api_key: str | None = None,
 ) -> dict[str, Any]:
-    """Run OCR on an image and extract 0..N Korean card transactions via parse_multi_card_sms."""
+    """Run OCR on an image and extract 0..N Korean card transactions."""
     from backend.sms_parser import parse_multi_card_sms
 
     if not image_bytes:
@@ -679,12 +933,32 @@ def extract_transactions_from_image(
             "error": "이미지 데이터가 비어 있습니다.",
         }
 
-    # If Tier 3 Tesseract is the active engine (e.g. Render Linux Docker without GEMINI_API_KEY/swiftc),
-    # run multi-pass TSV + tiling best-result selection directly!
-    has_gemini = bool((os.environ.get("GEMINI_API_KEY") or "").strip())
+    # Tier 1: Gemini Vision structured JSON extraction (when DB or env key is configured)
+    resolved_gemini = (gemini_api_key or "").strip() or (os.environ.get("GEMINI_API_KEY") or "").strip()
+    if resolved_gemini:
+        gem_res = _extract_structured_via_gemini(
+            image_bytes,
+            api_key=resolved_gemini,
+            filename=filename,
+            mime_type=mime_type,
+            received_at=received_at,
+        )
+        if gem_res is not None:
+            gem_raw_text, gem_items = gem_res
+            if not gem_items and gem_raw_text:
+                gem_items = parse_multi_card_sms(gem_raw_text, received_at=received_at)
+            if gem_items or gem_raw_text:
+                return {
+                    "ok": True,
+                    "engine": "gemini_vision",
+                    "raw_text": gem_raw_text,
+                    "items": gem_items,
+                    "error": None,
+                }
+
     has_macos = bool(_find_swiftc() and MAC_OCR_SWIFT_PATH.is_file())
 
-    if not has_gemini and not has_macos and _find_tesseract():
+    if not has_macos and _find_tesseract():
         try:
             raw_text, parsed_items = _extract_transactions_via_tesseract_multipass(
                 image_bytes,
@@ -714,9 +988,9 @@ def extract_transactions_from_image(
             filename=filename,
             mime_type=mime_type,
             data_dir=data_dir,
+            gemini_api_key=None,
         )
     except Exception as exc:
-        # If Tier 1/2 failed but Tesseract is available, fall back to multi-pass Tesseract!
         if _find_tesseract():
             try:
                 raw_text, parsed_items = _extract_transactions_via_tesseract_multipass(

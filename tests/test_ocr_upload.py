@@ -22,8 +22,14 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
-from backend.ocr_service import _reconstruct_lines_from_tsv, _slice_tall_image_bounds
+from backend.database import Database
+from backend.ocr_service import (
+    _reconstruct_lines_from_tsv,
+    _slice_tall_image_bounds,
+    extract_transactions_from_image,
+)
 from backend.server import create_server
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -583,6 +589,155 @@ class TestRealPNGMultiTransactionOCRUpload(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertTrue(authed["ok"])
         self.assertEqual(authed["detected_count"], 5)
+
+    def test_gemini_setting_isolation_structured_json_delimited_parse_and_zero_data_loss(self) -> None:
+        # 1) gemini_api_key saved via PATCH /api/settings NEVER leaks in GET /api/settings
+        status, _, s0 = self.request_json("GET", "/api/settings")
+        self.assertEqual(status, 200)
+        self.assertNotIn("gemini_api_key", s0)
+        self.assertFalse(s0["gemini_ocr_enabled"])
+
+        status, _, s1 = self.request_json(
+            "PATCH",
+            "/api/settings",
+            json_body={"gemini_api_key": "AIzaSy-test-secret-key-12345"},
+        )
+        self.assertEqual(status, 200)
+        self.assertNotIn("gemini_api_key", s1)
+        self.assertTrue(s1["gemini_ocr_enabled"])
+
+        status, _, meta1 = self.request_json("GET", "/api/meta")
+        self.assertTrue(meta1["gemini_ocr_enabled"])
+        self.assertEqual(meta1["ocr_engine"], "gemini_vision")
+        self.assertEqual(self.server.db.get_gemini_api_key(), "AIzaSy-test-secret-key-12345")
+
+        # Clearing gemini_api_key with "" resets gemini_ocr_enabled to False
+        status, _, s2 = self.request_json("PATCH", "/api/settings", json_body={"gemini_api_key": ""})
+        self.assertEqual(status, 200)
+        self.assertNotIn("gemini_api_key", s2)
+        self.assertFalse(s2["gemini_ocr_enabled"])
+
+        # 2) Mocked Gemini Vision structured JSON converts cleanly into parse_card_sms dicts with dedup_hash
+        fake_gemini_payload = {
+            "candidates": [
+                {
+                    "content": {
+                        "parts": [
+                            {
+                                "text": json.dumps(
+                                    {
+                                        "raw_text": "스타벅스 6,500원\n티머니 50,000원\n쿠팡 취소 20,000원",
+                                        "transactions": [
+                                            {
+                                                "card_company": "신한카드",
+                                                "payment_method": "credit",
+                                                "merchant": "스타벅스 강남점",
+                                                "amount": 6500,
+                                                "tx_type": "approval",
+                                                "installment_months": 0,
+                                                "tx_datetime": "2026-12-31T09:15:00",
+                                                "category": "카페/간식",
+                                            },
+                                            {
+                                                "card_company": "카카오뱅크",
+                                                "payment_method": "debit",
+                                                "merchant": "티머니 후불교통",
+                                                "amount": 50000,
+                                                "tx_type": "approval",
+                                                "installment_months": 0,
+                                                "tx_datetime": "2026-12-31T08:00:00",
+                                                "category": "교통/주유",
+                                            },
+                                            {
+                                                "card_company": "삼성카드",
+                                                "payment_method": "credit",
+                                                "merchant": "쿠팡(주)",
+                                                "amount": 20000,
+                                                "tx_type": "cancel",
+                                                "installment_months": 0,
+                                                "tx_datetime": "2026-12-31T14:00:00",
+                                                "category": "쇼핑",
+                                            },
+                                        ],
+                                    },
+                                    ensure_ascii=False,
+                                )
+                            }
+                        ]
+                    }
+                }
+            ]
+        }
+
+        class _FakeResp:
+            def read(self) -> bytes:
+                return json.dumps(fake_gemini_payload, ensure_ascii=False).encode("utf-8")
+
+            def __enter__(self) -> "_FakeResp":
+                return self
+
+            def __exit__(self, *args: Any) -> None:
+                pass
+
+        with mock.patch("backend.ocr_service.urllib.request.urlopen", return_value=_FakeResp()):
+            gem_res = extract_transactions_from_image(
+                b"\x89PNG\r\n\x1a\nfake",
+                filename="test.png",
+                mime_type="image/png",
+                gemini_api_key="AIzaSy-mock-key",
+            )
+        self.assertTrue(gem_res["ok"])
+        self.assertEqual(gem_res["engine"], "gemini_vision")
+        self.assertEqual(len(gem_res["items"]), 3)
+        for item in gem_res["items"]:
+            self.assertTrue(item["parsed"])
+            self.assertTrue(item["dedup_hash"])
+        self.assertEqual(gem_res["items"][1]["tax_special_type"], "transit")
+        self.assertEqual(gem_res["items"][2]["amount"], -20000)
+
+        # 3) POST /api/sms/parse-multi handles CSV/pipe delimited text AND preserves existing DB rows
+        st, _, existing = self.request_json(
+            "POST",
+            "/api/transactions",
+            json_body={
+                "merchant": "기존보존가맹점",
+                "amount": 9900,
+                "card_company": "현대카드",
+                "tx_datetime": "2026-12-30T12:00:00",
+            },
+        )
+        self.assertEqual(st, 201)
+
+        delimited_text = "2026-12-31, 스타벅스, 6500, 신한카드\n12/31 | 쿠팡 | 45,900원"
+        st, _, multi = self.request_json(
+            "POST",
+            "/api/sms/parse-multi",
+            json_body={"text": delimited_text, "auto_save": True},
+        )
+        self.assertEqual(st, 200)
+        self.assertTrue(multi["ok"])
+        self.assertEqual(multi["detected_count"], 2)
+        self.assertEqual(multi["created_count"], 2)
+        self.assertEqual(sorted(it["transaction"]["amount"] for it in multi["items"]), [6500, 45900])
+
+        _, _, all_txs = self.request_json("GET", "/api/transactions")
+        self.assertEqual(all_txs["total"], 3)
+        self.assertIn("기존보존가맹점", {t["merchant"] for t in all_txs["items"]})
+
+        # 4) Zero data loss: re-initializing Database on an existing DB with 0 rows MUST NOT re-seed demo data
+        with tempfile.TemporaryDirectory() as td:
+            zpath = Path(td) / "zero_loss.db"
+            db1 = Database(db_path=zpath, auto_seed=True)
+            self.assertGreater(db1.get_meta_stats()["total_count"], 100)
+            db1.clear_demo_data(clear_all=True)
+            self.assertEqual(db1.get_meta_stats()["total_count"], 0)
+            db1.close()
+
+            # Simulate container restart / redeploy with auto_seed=True
+            db2 = Database(db_path=zpath, auto_seed=True)
+            self.assertEqual(db2.get_meta_stats()["total_count"], 0)
+            self.assertFalse(db2.get_meta_stats()["demo_mode"])
+            db2.close()
 
 
 if __name__ == "__main__":

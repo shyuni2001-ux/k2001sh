@@ -362,17 +362,22 @@ class Database:
         def _setup(conn: Any) -> bool:
             if self.storage_backend == "sqlite":
                 existing = conn.execute(
-                    "SELECT name FROM sqlite_master WHERE type='table' AND name='transactions'"
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('transactions', 'settings')"
                 ).fetchone()
                 is_brand_new = existing is None
                 id_col = "INTEGER PRIMARY KEY AUTOINCREMENT"
             else:
                 try:
-                    conn.execute("SELECT 1 FROM transactions LIMIT 1").fetchone()
+                    conn.execute("SELECT 1 FROM settings LIMIT 1").fetchone()
                     is_brand_new = False
                 except Exception:
                     conn.rollback()
-                    is_brand_new = True
+                    try:
+                        conn.execute("SELECT 1 FROM transactions LIMIT 1").fetchone()
+                        is_brand_new = False
+                    except Exception:
+                        conn.rollback()
+                        is_brand_new = True
                 id_col = "SERIAL PRIMARY KEY"
 
             conn.execute(
@@ -503,6 +508,7 @@ class Database:
                 "pin_salt": "",
                 "pin_length": "4",
                 "session_secret": secrets.token_hex(32),
+                "gemini_api_key": "",
             }
             ins_sql = self._sql("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO NOTHING")
             for key, value in defaults.items():
@@ -606,7 +612,11 @@ class Database:
                     pin_length = 4
             except (TypeError, ValueError):
                 pin_length = 4
-            # NEVER expose pin_hash, pin_salt, or session_secret!
+            # NEVER expose pin_hash, pin_salt, session_secret, or gemini_api_key!
+            gemini_ocr_enabled = bool(
+                (raw.get("gemini_api_key") or "").strip()
+                or (os.environ.get("GEMINI_API_KEY") or "").strip()
+            )
             return {
                 "webhook_token": token,
                 "require_token": require_token,
@@ -617,9 +627,23 @@ class Database:
                 "policy_feed_url": policy_feed_url,
                 "pin_enabled": pin_enabled,
                 "pin_length": pin_length,
+                "gemini_ocr_enabled": gemini_ocr_enabled,
             }
 
         return self._run_db(_op, write=False)
+
+    def get_gemini_api_key(self) -> str:
+        """Return DB-configured Gemini API key if set, otherwise GEMINI_API_KEY env var."""
+        def _op(conn: Any) -> str:
+            row = conn.execute(
+                self._sql("SELECT value FROM settings WHERE key = ?"), ("gemini_api_key",)
+            ).fetchone()
+            return str(_row_get(row, "value") or "").strip() if row else ""
+
+        db_key = self._run_db(_op, write=False)
+        if db_key:
+            return db_key
+        return (os.environ.get("GEMINI_API_KEY") or "").strip()
 
     # ------------------------------------------------------------------
     # PIN Auth & Session Secret
@@ -740,6 +764,10 @@ class Database:
             if "policy_feed_url" in updates and updates["policy_feed_url"] is not None:
                 feed_url = str(updates["policy_feed_url"]).strip()
                 self._upsert_setting_locked(conn, "policy_feed_url", feed_url)
+
+            if "gemini_api_key" in updates and updates["gemini_api_key"] is not None:
+                gkey = str(updates["gemini_api_key"]).strip()
+                self._upsert_setting_locked(conn, "gemini_api_key", gkey)
 
             conn.commit()
 

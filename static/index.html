@@ -665,132 +665,189 @@
         </div>
       </section>
 
-      <!-- ================= TAB 3: 문자 테스트 (SMS SIMULATOR + SCREENSHOT OCR) ================= -->
-      <section id="view-simulator" class="tab-view" aria-label="카드 승인 문자 및 사진 업로드">
-        <!-- Screenshot / Photo Multi-Transaction Auto-Upload Card -->
-        <article class="card ocr-card">
-          <div class="ocr-card-head">
-            <div>
-              <span class="sim-badge ocr-badge">📷 사진 자동 인식 · 다건 지원</span>
-              <h2 class="card-title">사진(스크린샷)으로 자동 업로드</h2>
-            </div>
-          </div>
-          <p class="card-subtitle">
-            카드 승인 문자 캡처나 카드사 이용내역 사진(1건~여러 건 포함, 여러 장 동시 선택 가능)을 올리면 자동으로 인식해 등록해 드려요.
-          </p>
+      <!-- ================= TAB 4: 등록·테스트 (BULK TEXT / OCR / SINGLE SMS) ================= -->
+      <section id="view-simulator" class="tab-view" aria-label="카드 내역 다건 등록 및 테스트">
+        <!-- 3-Way Sub-Tab Segmented Control -->
+        <div class="segmented-control sim-subtab-control" role="tablist" aria-label="등록 방식 선택">
+          <div id="sim-subtab-indicator" class="segment-indicator" aria-hidden="true"></div>
+          <button class="segment-btn sim-subtab-btn active" type="button" role="tab" aria-selected="true" data-sim-subtab="bulk">텍스트 다건 등록</button>
+          <button class="segment-btn sim-subtab-btn" type="button" role="tab" aria-selected="false" data-sim-subtab="ocr">사진(스크린샷)</button>
+          <button class="segment-btn sim-subtab-btn" type="button" role="tab" aria-selected="false" data-sim-subtab="single">단건 테스트</button>
+        </div>
 
-          <div class="ocr-toggle-row">
-            <div class="ocr-toggle-info">
-              <div class="setting-name">사진 올리면 바로 자동 등록</div>
-              <div class="setting-desc">끄면 인식 결과를 먼저 확인·선택한 뒤 등록할 수 있어요</div>
+        <!-- SUB-TAB 1 (DEFAULT): 텍스트 다건 등록 -->
+        <div id="sim-panel-bulk" class="sim-subtab-panel active">
+          <article class="card">
+            <div class="sim-intro-head">
+              <span class="sim-badge ocr-badge">✨ 가장 정확 · 다건 일괄 등록</span>
+              <h2 class="card-title">텍스트로 여러 건 한 번에 등록</h2>
             </div>
-            <label class="ios-switch" aria-label="사진 올리면 바로 자동 등록">
-              <input id="ocr-auto-save" type="checkbox" checked />
-              <span class="ios-slider"></span>
-            </label>
-          </div>
-
-          <input id="ocr-file-input" class="sr-only" type="file" accept="image/*" multiple />
-          <label id="ocr-dropzone" class="ocr-dropzone" for="ocr-file-input">
-            <span class="ocr-drop-icon" aria-hidden="true">
-              <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <rect x="3" y="5" width="18" height="14" rx="3"></rect>
-                <circle cx="8.5" cy="10.5" r="1.5"></circle>
-                <path d="M21 15l-4.5-4.5L7 19"></path>
-              </svg>
-            </span>
-            <strong class="ocr-drop-title">사진 선택 / 여러 장 가능 (앨범 · 스크린샷)</strong>
-            <span class="ocr-drop-sub">아이폰 사진첩 · 드래그 앤 드롭 · Mac 붙여넣기(⌘V) 지원</span>
-          </label>
-
-          <!-- Uploaded Screenshots List (Delete ANY screenshot: success or failed) -->
-          <div id="ocr-uploads-wrap" class="ocr-uploads-wrap hidden">
-            <div class="ocr-uploads-head">
-              <span id="ocr-uploads-count" class="ocr-uploads-count tabular">업로드한 스크린샷 0장</span>
-              <button id="btn-ocr-clear-all" class="text-link-btn muted-link" type="button">전체 비우기</button>
+            <div class="bulk-tip-banner">
+              💡 아이폰 사진첩에서 스크린샷 글자를 길게 눌러 <strong>복사(라이브 텍스트)</strong> 후 아래에 붙여넣으면 사진 OCR보다 훨씬 정확하게 여러 건이 한 번에 등록됩니다!
             </div>
-            <div id="ocr-thumbs" class="ocr-upload-cards"></div>
-          </div>
 
-          <!-- Progress Banner -->
-          <div id="ocr-progress" class="ocr-progress hidden" role="status" aria-live="polite">
-            <span class="ocr-spinner" aria-hidden="true"></span>
-            <span id="ocr-progress-text">사진에서 카드 내역 인식 중...</span>
-          </div>
+            <div class="form-group" style="margin-bottom:10px">
+              <label for="bulk-text-input" class="form-label">카드 승인 문자 · 카드앱 복사 텍스트 · 간단 메모(줄바꿈 구분)</label>
+              <textarea id="bulk-text-input" class="form-textarea" rows="8" placeholder="여러 건을 한꺼번에 붙여넣으세요!&#10;&#10;예시 1) [Web발신] 카드 문자 여러 개&#10;예시 2) 카드앱 이용내역 복사&#10;예시 3) 간단 입력:&#10;12/31 스타벅스 6,500원&#10;2026-12-31, 쿠팡, 45900, 신한카드"></textarea>
+            </div>
 
-          <!-- OCR Results Area -->
-          <div id="ocr-results-card" class="ocr-results-card hidden">
-            <div class="ocr-results-head">
-              <div id="ocr-results-summary" class="ocr-results-summary tabular"></div>
-              <span id="ocr-engine-badge" class="ocr-engine-badge">OCR</span>
+            <div class="bulk-actions-row">
+              <button id="btn-bulk-parse" class="btn-primary flex-1" type="button">다건 분석 미리보기</button>
+              <button id="btn-bulk-sample" class="btn-secondary" type="button">샘플 4건 넣기</button>
+              <button id="btn-bulk-clear" class="btn-ghost" type="button">비우기</button>
             </div>
-            <div id="ocr-results-list" class="ocr-results-list"></div>
-            <div id="ocr-preview-actions" class="ocr-preview-actions hidden">
-              <button id="btn-ocr-save-selected" class="btn-primary full-width" type="button">
-                선택한 0건 한 번에 등록하기
-              </button>
-            </div>
-            <details id="ocr-raw-text-details" class="ocr-raw-details hidden">
-              <summary class="ocr-raw-summary">
-                <span>인식된 원본 텍스트 보기 / 수정해서 다시 인식</span>
-                <span class="accordion-chevron" aria-hidden="true">▾</span>
-              </summary>
-              <div class="ocr-raw-body">
-                <textarea id="ocr-raw-text-editor" class="form-textarea ocr-raw-editor" rows="6" placeholder="인식된 텍스트를 수정한 뒤 아래 버튼으로 여러 건을 한 번에 다시 인식할 수 있어요."></textarea>
-                <div class="ocr-raw-actions">
-                  <button id="btn-ocr-reparse" class="btn-primary flex-1" type="button">
-                    수정된 텍스트로 다건 다시 인식
-                  </button>
-                  <button id="btn-ocr-copy-to-sms" class="btn-secondary" type="button">
-                    문자 칸 복사
-                  </button>
-                </div>
+
+            <!-- Interactive Bulk Preview Card -->
+            <div id="bulk-preview-card" class="ocr-results-card hidden">
+              <div class="ocr-results-head">
+                <div id="bulk-preview-summary" class="ocr-results-summary tabular"></div>
               </div>
-            </details>
-          </div>
-        </article>
-
-        <article class="card sim-intro-card">
-          <div class="sim-intro-head">
-            <span class="sim-badge">실시간 웹훅 테스트</span>
-            <h2 class="card-title">카드 승인 문자 시뮬레이터</h2>
-          </div>
-          <p class="card-subtitle">
-            아이폰 단축어가 서버로 보내는 것과 완전히 동일한 경로(<code>POST /api/sms</code>)로 문자를 전송해 실시간 자동 파싱과 대시보드 반영을 바로 체험해 보세요.
-          </p>
-        </article>
-
-        <article class="card">
-          <div class="card-header">
-            <div>
-              <h2 class="card-title">빠른 샘플 문자 선택</h2>
-              <p class="card-subtitle">카드사별 실제 형식 · 할부 · 승인취소</p>
+              <div id="bulk-preview-list" class="ocr-results-list"></div>
+              <div id="bulk-save-wrap" class="ocr-preview-actions hidden">
+                <button id="btn-bulk-save" class="btn-primary full-width" type="button">
+                  선택한 0건 한 번에 등록하기
+                </button>
+              </div>
             </div>
-          </div>
-          <div id="sample-sms-chips" class="sample-chips"></div>
+          </article>
+        </div>
 
-          <div class="form-group">
-            <label for="sms-text" class="form-label">카드 승인 문자 내용</label>
-            <textarea id="sms-text" class="form-textarea" rows="5" placeholder="[Web발신]&#10;신한카드(1234) 승인&#10;홍*동님 12/30 14:25&#10;일시불 6,500원 스타벅스 강남역점"></textarea>
-          </div>
+        <!-- SUB-TAB 2: 사진(스크린샷) OCR -->
+        <div id="sim-panel-ocr" class="sim-subtab-panel">
+          <!-- Screenshot / Photo Multi-Transaction Auto-Upload Card -->
+          <article class="card ocr-card">
+            <div class="ocr-card-head">
+              <div>
+                <span class="sim-badge ocr-badge">📷 사진 자동 인식 · 다건 지원</span>
+                <h2 class="card-title">사진(스크린샷)으로 자동 업로드</h2>
+              </div>
+            </div>
+            <p class="card-subtitle">
+              카드 승인 문자 캡처나 카드사 이용내역 사진(1건~여러 건 포함, 여러 장 동시 선택 가능)을 올리면 자동으로 인식해 등록해 드려요.
+            </p>
+            <div id="ocr-ai-hint" class="ocr-ai-hint">
+              💡 사진 인식을 99% 정밀도로 높이려면 <strong>연동</strong> 탭에서 무료 Gemini API 키를 등록하거나, <strong>텍스트 다건 등록</strong>에서 아이폰 라이브 텍스트를 붙여넣어 보세요.
+            </div>
 
-          <div class="form-group">
-            <label for="sms-sender" class="form-label">발신번호 <span class="optional-tag">(선택)</span></label>
-            <input id="sms-sender" class="form-input tabular" type="text" placeholder="예: 1544-7200" />
-          </div>
+            <div class="ocr-toggle-row">
+              <div class="ocr-toggle-info">
+                <div class="setting-name">사진 올리면 바로 자동 등록</div>
+                <div class="setting-desc">끄면 인식 결과를 먼저 확인·선택한 뒤 등록할 수 있어요</div>
+              </div>
+              <label class="ios-switch" aria-label="사진 올리면 바로 자동 등록">
+                <input id="ocr-auto-save" type="checkbox" checked />
+                <span class="ios-slider"></span>
+              </label>
+            </div>
 
-          <!-- Live Parse Preview Card -->
-          <div id="sms-preview-box" class="sms-preview-box empty">
-            <div class="preview-placeholder">샘플 문자를 고르거나 직접 입력하면 실시간으로 파싱 결과를 미리 보여드려요.</div>
-          </div>
+            <input id="ocr-file-input" class="sr-only" type="file" accept="image/*" multiple />
+            <label id="ocr-dropzone" class="ocr-dropzone" for="ocr-file-input">
+              <span class="ocr-drop-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="3" y="5" width="18" height="14" rx="3"></rect>
+                  <circle cx="8.5" cy="10.5" r="1.5"></circle>
+                  <path d="M21 15l-4.5-4.5L7 19"></path>
+                </svg>
+              </span>
+              <strong class="ocr-drop-title">사진 선택 / 여러 장 가능 (앨범 · 스크린샷)</strong>
+              <span class="ocr-drop-sub">아이폰 사진첩 · 드래그 앤 드롭 · Mac 붙여넣기(⌘V) 지원</span>
+            </label>
 
-          <div class="sim-actions">
-            <button id="btn-send-sms" class="btn-primary full-width" type="button">
-              승인 문자 수신 시뮬레이션 (즉시 반영)
-            </button>
-            <button id="btn-clear-sms" class="btn-ghost" type="button">입력 지우기</button>
-          </div>
-        </article>
+            <!-- Uploaded Screenshots List (Delete ANY screenshot: success or failed) -->
+            <div id="ocr-uploads-wrap" class="ocr-uploads-wrap hidden">
+              <div class="ocr-uploads-head">
+                <span id="ocr-uploads-count" class="ocr-uploads-count tabular">업로드한 스크린샷 0장</span>
+                <button id="btn-ocr-clear-all" class="text-link-btn muted-link" type="button">전체 비우기</button>
+              </div>
+              <div id="ocr-thumbs" class="ocr-upload-cards"></div>
+            </div>
+
+            <!-- Progress Banner -->
+            <div id="ocr-progress" class="ocr-progress hidden" role="status" aria-live="polite">
+              <span class="ocr-spinner" aria-hidden="true"></span>
+              <span id="ocr-progress-text">사진에서 카드 내역 인식 중...</span>
+            </div>
+
+            <!-- OCR Results Area -->
+            <div id="ocr-results-card" class="ocr-results-card hidden">
+              <div class="ocr-results-head">
+                <div id="ocr-results-summary" class="ocr-results-summary tabular"></div>
+                <span id="ocr-engine-badge" class="ocr-engine-badge">OCR</span>
+              </div>
+              <div id="ocr-results-list" class="ocr-results-list"></div>
+              <div id="ocr-preview-actions" class="ocr-preview-actions hidden">
+                <button id="btn-ocr-save-selected" class="btn-primary full-width" type="button">
+                  선택한 0건 한 번에 등록하기
+                </button>
+              </div>
+              <button id="btn-ocr-send-to-bulk" class="btn-secondary full-width" type="button" style="margin-top:10px">
+                📝 텍스트 다건 등록으로 보내기
+              </button>
+              <details id="ocr-raw-text-details" class="ocr-raw-details hidden">
+                <summary class="ocr-raw-summary">
+                  <span>인식된 원본 텍스트 보기 / 수정해서 다시 인식</span>
+                  <span class="accordion-chevron" aria-hidden="true">▾</span>
+                </summary>
+                <div class="ocr-raw-body">
+                  <textarea id="ocr-raw-text-editor" class="form-textarea ocr-raw-editor" rows="6" placeholder="인식된 텍스트를 수정한 뒤 아래 버튼으로 여러 건을 한 번에 다시 인식할 수 있어요."></textarea>
+                  <div class="ocr-raw-actions">
+                    <button id="btn-ocr-reparse" class="btn-primary flex-1" type="button">
+                      수정된 텍스트로 다건 다시 인식
+                    </button>
+                    <button id="btn-ocr-copy-to-sms" class="btn-secondary" type="button">
+                      문자 칸 복사
+                    </button>
+                  </div>
+                </div>
+              </details>
+            </div>
+          </article>
+        </div>
+
+        <!-- SUB-TAB 3: 단건 테스트 -->
+        <div id="sim-panel-single" class="sim-subtab-panel">
+          <article class="card sim-intro-card">
+            <div class="sim-intro-head">
+              <span class="sim-badge">실시간 웹훅 테스트</span>
+              <h2 class="card-title">카드 승인 문자 단건 시뮬레이터</h2>
+            </div>
+            <p class="card-subtitle">
+              아이폰 단축어가 서버로 보내는 것과 완전히 동일한 경로(<code>POST /api/sms</code>)로 문자를 전송해 실시간 자동 파싱과 대시보드 반영을 바로 체험해 보세요.
+            </p>
+          </article>
+
+          <article class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">빠른 샘플 문자 선택</h2>
+                <p class="card-subtitle">카드사별 실제 형식 · 할부 · 승인취소</p>
+              </div>
+            </div>
+            <div id="sample-sms-chips" class="sample-chips"></div>
+
+            <div class="form-group">
+              <label for="sms-text" class="form-label">카드 승인 문자 내용</label>
+              <textarea id="sms-text" class="form-textarea" rows="5" placeholder="[Web발신]&#10;신한카드(1234) 승인&#10;홍*동님 12/30 14:25&#10;일시불 6,500원 스타벅스 강남역점"></textarea>
+            </div>
+
+            <div class="form-group">
+              <label for="sms-sender" class="form-label">발신번호 <span class="optional-tag">(선택)</span></label>
+              <input id="sms-sender" class="form-input tabular" type="text" placeholder="예: 1544-7200" />
+            </div>
+
+            <!-- Live Parse Preview Card -->
+            <div id="sms-preview-box" class="sms-preview-box empty">
+              <div class="preview-placeholder">샘플 문자를 고르거나 직접 입력하면 실시간으로 파싱 결과를 미리 보여드려요.</div>
+            </div>
+
+            <div class="sim-actions">
+              <button id="btn-send-sms" class="btn-primary full-width" type="button">
+                승인 문자 수신 시뮬레이션 (즉시 반영)
+              </button>
+              <button id="btn-clear-sms" class="btn-ghost" type="button">입력 지우기</button>
+            </div>
+          </article>
+        </div>
       </section>
 
       <!-- ================= TAB 4: 아이폰 연동 (SETUP & SETTINGS) ================= -->
@@ -951,6 +1008,25 @@
           </div>
         </article>
 
+        <!-- Optional AI Photo OCR (Gemini API Key) Card -->
+        <article id="gemini-ocr-card" class="card">
+          <div class="pin-sec-head">
+            <div>
+              <h2 class="card-title">AI 정밀 사진 인식 (선택)</h2>
+              <p class="card-subtitle">무료 Google AI Studio 키를 등록하면 복잡한 카드앱 다건 스크린샷도 정밀 인식합니다.</p>
+            </div>
+            <span id="gemini-status-badge" class="pin-status-badge off">기본 Tesseract OCR</span>
+          </div>
+          <div class="form-group" style="margin-bottom:0">
+            <label for="input-gemini-key" class="form-label">Gemini API 키</label>
+            <div class="input-with-btn">
+              <input id="input-gemini-key" class="form-input" type="password" autocomplete="off" placeholder="AIza... (무료 키 입력)" />
+              <button id="btn-gemini-save" class="btn-primary-compact" type="button">저장</button>
+              <button id="btn-gemini-clear" class="btn-danger-soft compact-del-btn" type="button">삭제</button>
+            </div>
+          </div>
+        </article>
+
         <!-- Step 3: Budget & Security Settings -->
         <article class="card">
           <h2 class="card-title">예산 및 보안 설정</h2>
@@ -1048,7 +1124,7 @@
           <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
           <path d="M8 10h8M8 14h5"></path>
         </svg>
-        <span>문자 테스트</span>
+        <span>등록·테스트</span>
       </button>
       <button class="tab-item" type="button" role="tab" aria-selected="false" data-tab="setup">
         <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">

@@ -104,6 +104,10 @@
     },
     selectedSampleIdx: -1,
     lastParsedPreview: null,
+    simSubTab: "bulk", // bulk | ocr | single
+    bulk: {
+      items: []
+    },
     ocr: {
       busy: false,
       uploads: [],
@@ -498,6 +502,69 @@
       badge.textContent = "로컬 SQLite DB (Mac 영구 저장)";
       badge.className = "db-storage-badge local";
       desc.textContent = "Mac 내부 data/ledger.db에 영구 저장됩니다.";
+    }
+  }
+
+  function renderGeminiOcrUI(meta) {
+    const m = meta || state.meta || {};
+    const enabled = Boolean(m.gemini_ocr_enabled) || String(m.ocr_engine || "").toLowerCase().includes("gemini");
+    const badge = $("gemini-status-badge");
+    if (badge) {
+      badge.textContent = enabled ? "AI 정밀 사진 인식 켜짐 ✨" : "기본 Tesseract OCR 사용 중";
+      badge.className = "pin-status-badge " + (enabled ? "on" : "off");
+    }
+    const hint = $("ocr-ai-hint");
+    if (hint) {
+      hint.classList.toggle("hidden", enabled);
+    }
+  }
+
+  async function handleGeminiKeySave() {
+    const key = $("input-gemini-key").value.trim();
+    if (!key) {
+      showToast("Gemini API 키를 입력해 주세요.", true);
+      return;
+    }
+    const btn = $("btn-gemini-save");
+    btn.disabled = true;
+    try {
+      const res = await apiFetch("/api/settings", {
+        method: "PATCH",
+        skipWhenOffline: false,
+        body: { gemini_api_key: key }
+      });
+      if (res.authRequired) return;
+      if (res.ok) {
+        $("input-gemini-key").value = "";
+        showToast("✨ Gemini AI 사진 인식 키를 저장했어요!");
+        await loadMeta();
+      } else {
+        showToast((res.data && res.data.error) || "API 키 저장에 실패했습니다.", true);
+      }
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  async function handleGeminiKeyClear() {
+    const btn = $("btn-gemini-clear");
+    btn.disabled = true;
+    try {
+      const res = await apiFetch("/api/settings", {
+        method: "PATCH",
+        skipWhenOffline: false,
+        body: { gemini_api_key: "" }
+      });
+      if (res.authRequired) return;
+      if (res.ok) {
+        $("input-gemini-key").value = "";
+        showToast("Gemini API 키를 삭제하고 기본 OCR로 전환했어요.");
+        await loadMeta();
+      } else {
+        showToast((res.data && res.data.error) || "API 키 삭제에 실패했습니다.", true);
+      }
+    } finally {
+      btn.disabled = false;
     }
   }
 
@@ -944,6 +1011,7 @@
       $("setting-budget").value = m.monthly_budget ?? 2000000;
     }
     renderDbStorageUI(m);
+    renderGeminiOcrUI(m);
     renderPinSecurityUI();
 
     const demoCount = Number(m.demo_count || 0);
@@ -1652,6 +1720,279 @@
         showToast("삭제에 실패했습니다.", true);
       }
     });
+  }
+
+  /* ================= 3-WAY SUB-TABS & BULK TEXT MULTI-UPLOAD ================= */
+  function switchSimSubTab(subTab) {
+    const next = ["bulk", "ocr", "single"].includes(subTab) ? subTab : "bulk";
+    state.simSubTab = next;
+    const idx = next === "bulk" ? 0 : next === "ocr" ? 1 : 2;
+    const ind = $("sim-subtab-indicator");
+    if (ind) ind.style.transform = `translateX(${idx * 100}%)`;
+    document.querySelectorAll(".sim-subtab-btn").forEach((btn) => {
+      const active = btn.dataset.simSubtab === next;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-selected", active ? "true" : "false");
+    });
+    document.querySelectorAll(".sim-subtab-panel").forEach((panel) => {
+      panel.classList.toggle("active", panel.id === `sim-panel-${next}`);
+    });
+  }
+
+  function updateBulkSaveButton() {
+    const btn = $("btn-bulk-save");
+    if (!btn) return;
+    const count = state.bulk.items.filter((it) => it.status === "ready" && it.selected).length;
+    btn.textContent = `선택한 ${count}건 한 번에 등록하기`;
+    btn.disabled = count === 0;
+  }
+
+  function renderBulkPreview() {
+    const card = $("bulk-preview-card");
+    const listEl = $("bulk-preview-list");
+    const sumEl = $("bulk-preview-summary");
+    const saveWrap = $("bulk-save-wrap");
+    if (!card || !listEl) return;
+
+    const items = state.bulk.items;
+    card.classList.remove("hidden");
+
+    const total = items.length;
+    const readyItems = items.filter((it) => it.status === "ready");
+    const dupItems = items.filter((it) => it.status === "duplicate");
+    const createdItems = items.filter((it) => it.status === "created");
+
+    if (total === 0) {
+      sumEl.textContent = "인식된 카드 내역 0건";
+      listEl.innerHTML = `<div class="ocr-empty-note">인식된 카드 승인 내역이 없어요.<br />날짜 · 가맹점 · 금액이 포함되도록 입력해 보세요.</div>`;
+      saveWrap.classList.add("hidden");
+      return;
+    }
+
+    if (createdItems.length > 0 && readyItems.length === 0) {
+      sumEl.textContent = `총 ${total}건 처리 완료 (등록 ${createdItems.length}건 · 중복 ${dupItems.length}건)`;
+    } else {
+      sumEl.textContent = `총 ${total}건 인식됨 (신규 ${readyItems.length}건 · 중복 ${dupItems.length}건)`;
+    }
+
+    listEl.innerHTML = items
+      .map((item) => {
+        const tx = item.transaction || item.parsed || {};
+        const brand = getCardBrand(tx.card_company);
+        const pm = PAYMENT_METHOD_META[tx.payment_method] || PAYMENT_METHOD_META.credit;
+        const isCancel = tx.tx_type === "cancel" || Number(tx.amount) < 0;
+        const inst = Number(tx.installment_months || 0);
+        const dtShort = String(tx.tx_datetime || "").replace("T", " ").slice(5, 16);
+        const status = item.status || "ready";
+        const statusLabel =
+          status === "created" ? "등록 완료 ✓" : status === "duplicate" ? "중복 제외" : "신규 대기";
+
+        return `
+          <div class="ocr-res-row-wrap" data-bulk-id="${escapeHtml(item.bulkId)}">
+            <div class="ocr-res-top">
+              <div class="ocr-res-left">
+                ${
+                  status === "ready"
+                    ? `<input type="checkbox" class="ocr-res-check" data-bulk-check="${escapeHtml(item.bulkId)}" ${item.selected ? "checked" : ""} aria-label="${escapeHtml(tx.merchant || "거래")} 선택" />`
+                    : `<span class="card-pill-dot" style="background:${brand.color}"></span>`
+                }
+                <div class="ocr-res-info">
+                  <div class="ocr-res-merchant-line">
+                    <span class="ocr-res-merchant">${escapeHtml(tx.merchant || "가맹점")}</span>
+                    ${isCancel ? `<span class="tx-badge cancel">취소</span>` : ""}
+                    ${inst > 0 ? `<span class="tx-badge inst">${inst}개월</span>` : ""}
+                  </div>
+                  <div class="ocr-res-sub">
+                    <span>${escapeHtml(tx.card_company || "기타카드")}</span>
+                    <span class="tx-badge ${pm.cls}">${escapeHtml(pm.short)}</span>
+                    <span class="tabular">${escapeHtml(dtShort)}</span>
+                  </div>
+                </div>
+              </div>
+              <div class="ocr-res-right">
+                <div class="ocr-res-amt ${isCancel ? "cancel" : ""} tabular">${isCancel ? C.formatSignedKRW(tx.amount) : C.formatKRW(tx.amount)}</div>
+                <span class="ocr-status-pill ${escapeHtml(status)}">${escapeHtml(statusLabel)}</span>
+              </div>
+            </div>
+            <div class="ocr-res-actions">
+              <button type="button" class="ocr-mini-btn danger" data-bulk-remove="${escapeHtml(item.bulkId)}">✕ 제외</button>
+            </div>
+          </div>
+        `;
+      })
+      .join("");
+
+    listEl.querySelectorAll("[data-bulk-check]").forEach((cb) => {
+      cb.addEventListener("change", (e) => {
+        const it = state.bulk.items.find((x) => x.bulkId === cb.dataset.bulkCheck);
+        if (it) it.selected = Boolean(e.target.checked);
+        updateBulkSaveButton();
+      });
+    });
+
+    listEl.querySelectorAll("[data-bulk-remove]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.bulk.items = state.bulk.items.filter((x) => x.bulkId !== btn.dataset.bulkRemove);
+        renderBulkPreview();
+      });
+    });
+
+    const hasReady = readyItems.length > 0;
+    saveWrap.classList.toggle("hidden", !hasReady);
+    if (hasReady) updateBulkSaveButton();
+  }
+
+  async function handleBulkParse() {
+    const text = $("bulk-text-input").value.trim();
+    if (!text) {
+      showToast("분석할 카드 내역 텍스트를 먼저 붙여넣어 주세요.", true);
+      return;
+    }
+
+    const btn = $("btn-bulk-parse");
+    btn.disabled = true;
+    try {
+      const res = await apiFetch("/api/sms/parse-multi", {
+        method: "POST",
+        timeoutMs: 25000,
+        skipWhenOffline: false,
+        body: { text, auto_save: false }
+      });
+      if (res.authRequired) return;
+      if (res.networkError) {
+        showToast("서버에 연결할 수 없어 다건 분석에 실패했습니다.", true);
+        return;
+      }
+      if (!res.ok || !res.data || !res.data.ok) {
+        showToast((res.data && res.data.error) || "텍스트 분석에 실패했습니다.", true);
+        return;
+      }
+
+      const rawItems = Array.isArray(res.data.items) ? res.data.items : [];
+      state.bulk.items = rawItems.map((it, idx) => ({
+        bulkId: `b_${Date.now()}_${idx}`,
+        status: it.status || "ready",
+        selected: (it.status || "ready") === "ready",
+        parsed: it.parsed || null,
+        transaction: it.transaction || null
+      }));
+      renderBulkPreview();
+
+      if (state.bulk.items.length === 0) {
+        showToast("인식된 카드 내역이 없어요. 날짜·가맹점·금액을 확인해 주세요.", true);
+      } else {
+        showToast(`총 ${state.bulk.items.length}건을 분석했어요! 확인 후 등록해 주세요.`);
+      }
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  async function handleBulkSave() {
+    const picked = state.bulk.items.filter((it) => it.status === "ready" && it.selected && it.parsed);
+    if (picked.length === 0) return;
+
+    const operations = picked.map((it, idx) => {
+      const p = it.parsed;
+      return {
+        op: "create_tx",
+        client_id: `bulk_${Date.now()}_${idx}`,
+        payload: {
+          card_company: p.card_company,
+          card_last4: p.card_last4,
+          amount: p.amount,
+          raw_amount: p.raw_amount,
+          currency: p.currency || "KRW",
+          merchant: p.merchant,
+          category: p.category,
+          tx_type: p.tx_type,
+          installment_months: p.installment_months || 0,
+          accumulated_amount: p.accumulated_amount,
+          tx_datetime: p.tx_datetime,
+          raw_sms: p.raw_sms || "",
+          sender: p.sender || "",
+          payment_method: p.payment_method || "credit",
+          tax_special_type: p.tax_special_type || "none",
+          dedup_hash: p.dedup_hash || undefined
+        }
+      };
+    });
+
+    const btn = $("btn-bulk-save");
+    btn.disabled = true;
+    try {
+      const res = await apiFetch("/api/sync/batch", {
+        method: "POST",
+        skipWhenOffline: false,
+        timeoutMs: 20000,
+        body: { operations }
+      });
+      if (res.authRequired) return;
+      if (!res.ok || !res.data || !Array.isArray(res.data.results)) {
+        showToast((res.data && res.data.error) || "일괄 등록에 실패했습니다.", true);
+        return;
+      }
+
+      let newlyCreated = 0;
+      res.data.results.forEach((r, i) => {
+        const target = picked[i];
+        if (!target) return;
+        if (r.status === "applied") {
+          target.status = "created";
+          target.selected = false;
+          if (r.transaction) target.transaction = r.transaction;
+          newlyCreated += 1;
+        } else if (r.status === "duplicate") {
+          target.status = "duplicate";
+          target.selected = false;
+          if (r.transaction) target.transaction = r.transaction;
+        }
+      });
+
+      renderBulkPreview();
+      showToast(
+        newlyCreated > 0
+          ? `🎉 선택한 ${newlyCreated}건을 한 번에 등록했어요! (기존 내역 유지)`
+          : "선택한 내역이 모두 이미 등록된 중복 건이에요."
+      );
+      scheduleLiveRefresh();
+    } finally {
+      updateBulkSaveButton();
+    }
+  }
+
+  function handleBulkSample() {
+    $("bulk-text-input").value = [
+      "[Web발신]",
+      "신한카드승인 홍*동(1234) 12/31 09:15",
+      "6,500원 일시불",
+      "스타벅스 강남역점",
+      "",
+      "[Web발신]",
+      "KB국민체크(8901) 승인 12/31 08:30",
+      "58,400원 티머니 후불교통",
+      "",
+      "2026-12-31, 쿠팡, 45900, 삼성카드",
+      "12/31 | 배달의민족 | 28,500원 | 현대카드"
+    ].join("\n");
+    handleBulkParse();
+  }
+
+  function handleBulkClear() {
+    $("bulk-text-input").value = "";
+    state.bulk.items = [];
+    $("bulk-preview-card").classList.add("hidden");
+  }
+
+  function handleOcrSendToBulk() {
+    const txt = $("ocr-raw-text-editor").value.trim();
+    if (!txt) {
+      showToast("보낼 인식 텍스트가 없습니다.", true);
+      return;
+    }
+    $("bulk-text-input").value = txt;
+    switchSimSubTab("bulk");
+    handleBulkParse();
   }
 
   /* ================= SCREENSHOT OCR MULTI-TRANSACTION UPLOAD ================= */
@@ -3863,6 +4204,16 @@
     $("btn-pin-lock-now").addEventListener("click", handlePinLockNow);
     $("pin-settings-form").addEventListener("submit", handlePinSettingsSubmit);
 
+    // 3-Way Simulator Sub-Tabs & Bulk Text Upload controls
+    document.querySelectorAll(".sim-subtab-btn").forEach((btn) => {
+      btn.addEventListener("click", () => switchSimSubTab(btn.dataset.simSubtab));
+    });
+    $("btn-bulk-parse").addEventListener("click", handleBulkParse);
+    $("btn-bulk-sample").addEventListener("click", handleBulkSample);
+    $("btn-bulk-clear").addEventListener("click", handleBulkClear);
+    $("btn-bulk-save").addEventListener("click", handleBulkSave);
+    $("btn-ocr-send-to-bulk").addEventListener("click", handleOcrSendToBulk);
+
     // Screenshot OCR multi-upload controls
     $("ocr-file-input").addEventListener("change", (e) => {
       if (e.target.files && e.target.files.length > 0) {
@@ -3936,6 +4287,8 @@
       copyText($("webhook-token-display").textContent.trim(), "보안 토큰")
     );
     $("btn-save-budget").addEventListener("click", saveBudget);
+    $("btn-gemini-save").addEventListener("click", handleGeminiKeySave);
+    $("btn-gemini-clear").addEventListener("click", handleGeminiKeyClear);
     document.querySelectorAll(".preset-chip[data-budget]").forEach((btn) => {
       btn.addEventListener("click", () => {
         $("setting-budget").value = btn.dataset.budget;
