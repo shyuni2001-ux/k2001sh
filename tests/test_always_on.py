@@ -63,7 +63,7 @@ class TestAlwaysOnAssetsAndScripts(unittest.TestCase):
         self.assertIn("services:", ry_text)
         self.assertIn("healthCheckPath: /api/health", ry_text)
         self.assertIn("DB_PATH", ry_text)
-        self.assertIn("mountPath: /var/data", ry_text)
+        self.assertIn("dockerfilePath: ./Dockerfile", ry_text)
 
 
 class TestAlwaysOnLiveServer(unittest.TestCase):

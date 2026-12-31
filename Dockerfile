@@ -7,6 +7,13 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PORT=8080 \
     DB_PATH=/var/data/ledger.db
 
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      tesseract-ocr \
+      tesseract-ocr-kor \
+      tesseract-ocr-eng \
+    && rm -rf /var/lib/apt/lists/* \
+    && pip install --no-cache-dir pillow
+
 WORKDIR /app
 
 COPY backend ./backend

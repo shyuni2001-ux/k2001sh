@@ -104,6 +104,11 @@
     },
     selectedSampleIdx: -1,
     lastParsedPreview: null,
+    ocr: {
+      busy: false,
+      lastResult: null,
+      selectedIndices: new Set()
+    },
     isOffline: false,
     sseState: "connecting",
     isSyncing: false,
@@ -1618,6 +1623,418 @@
     });
   }
 
+  /* ================= SCREENSHOT OCR MULTI-TRANSACTION UPLOAD ================= */
+  function getFriendlyOcrEngineName(engine) {
+    const e = String(engine || "").toLowerCase();
+    if (e.includes("vision") || e.includes("macos") || e.includes("apple")) return "Apple Vision";
+    if (e.includes("gemini")) return "Gemini Vision";
+    if (e.includes("tesseract")) return "Tesseract OCR";
+    return engine || "OCR";
+  }
+
+  function readFileAsDataURL(file) {
+    return new Promise((resolve, reject) => {
+      if (typeof FileReader === "undefined") {
+        reject(new Error("FileReader unavailable"));
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ""));
+      reader.onerror = () => reject(new Error("파일을 읽지 못했습니다."));
+      reader.readAsDataURL(file);
+    });
+  }
+
+  async function compressImageToBase64(file) {
+    const filename = (file && file.name) || "screenshot.png";
+    const origMime = (file && file.type) || "image/png";
+
+    // Support direct pre-encoded object (e.g., tests or fallback inputs)
+    if (file && typeof file.data_base64 === "string") {
+      const b64 = file.data_base64;
+      const thumbUrl = b64.startsWith("data:") ? b64 : `data:${origMime};base64,${b64}`;
+      return { filename, data_base64: b64, mime_type: origMime, thumbUrl };
+    }
+
+    const dataUrl = await readFileAsDataURL(file);
+    const fileSize = Number(file && file.size) || 0;
+
+    // Keep crisp small PNGs untouched for sharpest Korean OCR accuracy
+    if ((origMime === "image/png" && fileSize > 0 && fileSize < 400 * 1024) || typeof Image === "undefined") {
+      return { filename, data_base64: dataUrl, mime_type: origMime, thumbUrl: dataUrl };
+    }
+
+    // Resize large iPhone screenshots down to max 2000px via canvas
+    try {
+      const canvas = document.createElement("canvas");
+      const ctx = canvas && typeof canvas.getContext === "function" ? canvas.getContext("2d") : null;
+      if (!ctx) {
+        return { filename, data_base64: dataUrl, mime_type: origMime, thumbUrl: dataUrl };
+      }
+
+      const img = await new Promise((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error("image load error"));
+        el.src = dataUrl;
+      });
+
+      const maxDim = 2000;
+      let w = img.naturalWidth || img.width || 0;
+      let h = img.naturalHeight || img.height || 0;
+      if (w <= 0 || h <= 0) {
+        return { filename, data_base64: dataUrl, mime_type: origMime, thumbUrl: dataUrl };
+      }
+      if (w > maxDim || h > maxDim) {
+        const scale = maxDim / Math.max(w, h);
+        w = Math.max(1, Math.round(w * scale));
+        h = Math.max(1, Math.round(h * scale));
+      }
+      canvas.width = w;
+      canvas.height = h;
+      ctx.drawImage(img, 0, 0, w, h);
+      const outUrl = canvas.toDataURL("image/jpeg", 0.9);
+      return {
+        filename,
+        data_base64: outUrl,
+        mime_type: "image/jpeg",
+        thumbUrl: outUrl
+      };
+    } catch (_) {
+      return { filename, data_base64: dataUrl, mime_type: origMime, thumbUrl: dataUrl };
+    }
+  }
+
+  function renderOcrThumbnails(encodedImages) {
+    const wrap = $("ocr-thumbs");
+    if (!wrap) return;
+    if (!encodedImages || encodedImages.length === 0) {
+      wrap.innerHTML = "";
+      wrap.classList.add("hidden");
+      return;
+    }
+    wrap.innerHTML = encodedImages
+      .map(
+        (img) => `
+          <div class="ocr-thumb-item" title="${escapeHtml(img.filename)}">
+            <img src="${escapeHtml(img.thumbUrl)}" alt="${escapeHtml(img.filename)}" />
+          </div>
+        `
+      )
+      .join("");
+    wrap.classList.remove("hidden");
+  }
+
+  function updateOcrSaveSelectedButton() {
+    const btn = $("btn-ocr-save-selected");
+    if (!btn) return;
+    const count = state.ocr.selectedIndices.size;
+    btn.textContent = `선택한 ${count}건 한 번에 등록하기`;
+    btn.disabled = count === 0;
+  }
+
+  function renderOcrResults() {
+    const data = state.ocr.lastResult;
+    const card = $("ocr-results-card");
+    if (!card || !data) return;
+
+    card.classList.remove("hidden");
+    $("ocr-engine-badge").textContent = getFriendlyOcrEngineName(data.engine);
+
+    const items = Array.isArray(data.items) ? data.items : [];
+    const detected = Number(data.detected_count ?? items.length);
+    const created = Number(data.created_count || 0);
+    const dup = Number(data.duplicate_count || 0);
+    const isAutoSave = Boolean(data.auto_save);
+
+    if (detected === 0) {
+      $("ocr-results-summary").textContent = "인식된 카드 내역 0건";
+    } else if (isAutoSave) {
+      const dupText = dup > 0 ? ` (중복 ${dup}건 제외)` : "";
+      $("ocr-results-summary").textContent = `총 ${detected}건 인식 · ${created}건 자동 등록 완료${dupText}`;
+    } else {
+      const dupText = dup > 0 ? ` (중복 ${dup}건)` : "";
+      $("ocr-results-summary").textContent = `총 ${detected}건 인식 · 등록할 내역을 선택하세요${dupText}`;
+    }
+
+    const listEl = $("ocr-results-list");
+    if (items.length === 0) {
+      listEl.innerHTML = `
+        <div class="ocr-empty-note">
+          사진에서 카드 승인 내역을 찾지 못했어요.<br />
+          글자가 잘 보이도록 확대 캡처해 다시 올려보세요.
+        </div>
+      `;
+    } else {
+      listEl.innerHTML = items
+        .map((item, idx) => {
+          const tx = item.transaction || item.parsed || {};
+          const brand = getCardBrand(tx.card_company);
+          const pm = PAYMENT_METHOD_META[tx.payment_method] || PAYMENT_METHOD_META.credit;
+          const isCancel = tx.tx_type === "cancel" || Number(tx.amount) < 0;
+          const inst = Number(tx.installment_months || 0);
+          const dtShort = String(tx.tx_datetime || "").replace("T", " ").slice(5, 16);
+          const status = item.status || (isAutoSave ? "created" : "ready");
+
+          const statusLabel =
+            status === "created" ? "자동 등록됨 ✓" : status === "duplicate" ? "중복 제외" : "등록 대기";
+          const showCheckbox = !isAutoSave && status === "ready";
+          const checkedAttr = state.ocr.selectedIndices.has(idx) ? "checked" : "";
+          const clickable = Boolean(item.transaction && item.transaction.id) && status !== "ready";
+
+          return `
+            <div class="ocr-res-row ${clickable ? "clickable" : ""}" data-ocr-idx="${idx}">
+              <div class="ocr-res-left">
+                ${
+                  showCheckbox
+                    ? `<input type="checkbox" class="ocr-res-check" data-ocr-check="${idx}" ${checkedAttr} aria-label="${escapeHtml(tx.merchant || "거래")} 선택" />`
+                    : `<span class="card-pill-dot" style="background:${brand.color}"></span>`
+                }
+                <div class="ocr-res-info">
+                  <div class="ocr-res-merchant-line">
+                    <span class="ocr-res-merchant">${escapeHtml(tx.merchant || "가맹점")}</span>
+                    ${isCancel ? `<span class="tx-badge cancel">취소</span>` : ""}
+                    ${inst > 0 ? `<span class="tx-badge inst">${inst}개월</span>` : ""}
+                  </div>
+                  <div class="ocr-res-sub">
+                    <span>${escapeHtml(tx.card_company || "기타카드")}</span>
+                    <span class="tx-badge ${pm.cls}">${escapeHtml(pm.short)}</span>
+                    <span class="tabular">${escapeHtml(dtShort)}</span>
+                  </div>
+                </div>
+              </div>
+              <div class="ocr-res-right">
+                <div class="ocr-res-amt ${isCancel ? "cancel" : ""} tabular">${isCancel ? C.formatSignedKRW(tx.amount) : C.formatKRW(tx.amount)}</div>
+                <span class="ocr-status-pill ${escapeHtml(status)}">${escapeHtml(statusLabel)}</span>
+              </div>
+            </div>
+          `;
+        })
+        .join("");
+
+      listEl.querySelectorAll(".ocr-res-check").forEach((cb) => {
+        cb.addEventListener("change", (e) => {
+          const idx = Number(cb.dataset.ocrCheck);
+          if (e.target.checked) state.ocr.selectedIndices.add(idx);
+          else state.ocr.selectedIndices.delete(idx);
+          updateOcrSaveSelectedButton();
+        });
+      });
+
+      listEl.querySelectorAll(".ocr-res-row.clickable").forEach((row) => {
+        row.addEventListener("click", (e) => {
+          if (e.target && e.target.classList && e.target.classList.contains("ocr-res-check")) return;
+          const idx = Number(row.dataset.ocrIdx);
+          const item = items[idx];
+          if (item && item.transaction && item.transaction.id) {
+            openTxModal(item.transaction);
+          }
+        });
+      });
+    }
+
+    // Preview batch save button
+    const hasReady = !isAutoSave && items.some((it) => it.status === "ready");
+    $("ocr-preview-actions").classList.toggle("hidden", !hasReady);
+    if (hasReady) updateOcrSaveSelectedButton();
+
+    // Collapsible raw OCR text
+    const rawTexts = Array.isArray(data.raw_texts) ? data.raw_texts : [];
+    const combinedRaw = rawTexts
+      .map((rt) => {
+        const hdr = rawTexts.length > 1 ? `--- ${rt.filename || "이미지"} (${rt.count || 0}건) ---\n` : "";
+        return hdr + (rt.text || "").trim();
+      })
+      .filter((t) => t.trim())
+      .join("\n\n");
+
+    const rawDetails = $("ocr-raw-text-details");
+    if (combinedRaw) {
+      $("ocr-raw-text-content").textContent = combinedRaw;
+      rawDetails.classList.remove("hidden");
+    } else {
+      $("ocr-raw-text-content").textContent = "";
+      rawDetails.classList.add("hidden");
+    }
+  }
+
+  async function handleOcrFiles(fileList) {
+    if (state.ocr.busy) return;
+    const allFiles = Array.from(fileList || []).filter(
+      (f) => f && ((f.type && f.type.startsWith("image/")) || typeof f.data_base64 === "string" || /\.(png|jpe?g|webp|heic|heif|gif)$/i.test(f.name || ""))
+    );
+    if (allFiles.length === 0) {
+      showToast("이미지 파일(PNG, JPG, HEIC 등)을 선택해 주세요.", true);
+      return;
+    }
+
+    let files = allFiles;
+    if (files.length > 10) {
+      files = files.slice(0, 10);
+      showToast("한 번에 최대 10장까지 올릴 수 있어 앞 10장만 처리해요.");
+    }
+
+    state.ocr.busy = true;
+    const progressEl = $("ocr-progress");
+    const progressTxt = $("ocr-progress-text");
+    progressTxt.textContent = `사진 ${files.length}장에서 카드 내역 인식 중...`;
+    progressEl.classList.remove("hidden");
+
+    try {
+      const encoded = [];
+      for (const f of files) {
+        encoded.push(await compressImageToBase64(f));
+      }
+      renderOcrThumbnails(encoded);
+
+      const autoSave = Boolean($("ocr-auto-save").checked);
+      const res = await apiFetch("/api/sms/ocr", {
+        method: "POST",
+        timeoutMs: 45000,
+        skipWhenOffline: false,
+        body: {
+          images: encoded.map((img) => ({
+            filename: img.filename,
+            data_base64: img.data_base64,
+            mime_type: img.mime_type
+          })),
+          auto_save: autoSave
+        }
+      });
+
+      if (res.authRequired) return;
+      if (res.networkError) {
+        showToast("사진 인식(OCR)은 서버 연결 시 사용할 수 있어요.", true);
+        return;
+      }
+      if (!res.ok || !res.data || !res.data.ok) {
+        showToast((res.data && res.data.error) || "사진에서 문자를 인식하지 못했습니다.", true);
+        return;
+      }
+
+      state.ocr.lastResult = res.data;
+      state.ocr.selectedIndices = new Set();
+      (res.data.items || []).forEach((it, idx) => {
+        if (it.status === "ready") state.ocr.selectedIndices.add(idx);
+      });
+
+      renderOcrResults();
+
+      const createdCount = Number(res.data.created_count || 0);
+      const detectedCount = Number(res.data.detected_count || 0);
+      if (autoSave && createdCount > 0) {
+        // Sync dashboard period to the newest created transaction if valid
+        const firstCreated = (res.data.items || []).find((it) => it.status === "created" && it.transaction);
+        if (firstCreated && firstCreated.transaction && firstCreated.transaction.tx_datetime) {
+          const dt = String(firstCreated.transaction.tx_datetime);
+          const y = Number(dt.slice(0, 4));
+          const m = Number(dt.slice(5, 7));
+          if (y >= 2000 && m >= 1 && m <= 12) {
+            state.year = y;
+            state.month = m;
+            state.quarter = Math.floor((m - 1) / 3) + 1;
+          }
+        }
+        showToast(`사진에서 ${createdCount}건의 카드 내역을 자동 등록했어요!`);
+        scheduleLiveRefresh();
+      } else if (detectedCount === 0) {
+        showToast("사진에서 카드 승인 내역을 찾지 못했어요.", true);
+      } else if (autoSave && createdCount === 0) {
+        showToast("인식된 내역이 모두 이미 등록된 중복 건이에요.");
+      } else {
+        showToast(`총 ${detectedCount}건 인식 완료! 아래에서 선택해 등록하세요.`);
+      }
+    } catch (_) {
+      showToast("사진을 처리하는 중 오류가 발생했습니다.", true);
+    } finally {
+      state.ocr.busy = false;
+      progressEl.classList.add("hidden");
+    }
+  }
+
+  async function handleOcrSaveSelected() {
+    const data = state.ocr.lastResult;
+    if (!data || !Array.isArray(data.items)) return;
+
+    const pickedIndices = Array.from(state.ocr.selectedIndices).sort((a, b) => a - b);
+    const operations = [];
+    const indexMap = [];
+
+    pickedIndices.forEach((idx) => {
+      const item = data.items[idx];
+      if (!item || item.status !== "ready" || !item.parsed) return;
+      const p = item.parsed;
+      operations.push({
+        op: "create_tx",
+        client_id: `ocr_${Date.now()}_${idx}`,
+        payload: {
+          card_company: p.card_company,
+          card_last4: p.card_last4,
+          amount: p.amount,
+          raw_amount: p.raw_amount,
+          currency: p.currency || "KRW",
+          merchant: p.merchant,
+          category: p.category,
+          tx_type: p.tx_type,
+          installment_months: p.installment_months || 0,
+          accumulated_amount: p.accumulated_amount,
+          tx_datetime: p.tx_datetime,
+          raw_sms: p.raw_sms || "",
+          sender: p.sender || "",
+          payment_method: p.payment_method || "credit",
+          tax_special_type: p.tax_special_type || "none",
+          dedup_hash: p.dedup_hash || undefined
+        }
+      });
+      indexMap.push(idx);
+    });
+
+    if (operations.length === 0) return;
+
+    const btn = $("btn-ocr-save-selected");
+    btn.disabled = true;
+    try {
+      const res = await apiFetch("/api/sync/batch", {
+        method: "POST",
+        skipWhenOffline: false,
+        timeoutMs: 15000,
+        body: { operations }
+      });
+      if (res.authRequired) return;
+      if (!res.ok || !res.data || !Array.isArray(res.data.results)) {
+        showToast((res.data && res.data.error) || "선택한 내역 등록에 실패했습니다.", true);
+        return;
+      }
+
+      let newlyCreated = 0;
+      res.data.results.forEach((r, i) => {
+        const origIdx = indexMap[i];
+        const target = data.items[origIdx];
+        if (!target) return;
+        if (r.status === "applied") {
+          target.status = "created";
+          if (r.transaction) target.transaction = r.transaction;
+          newlyCreated += 1;
+          state.ocr.selectedIndices.delete(origIdx);
+        } else if (r.status === "duplicate") {
+          target.status = "duplicate";
+          if (r.transaction) target.transaction = r.transaction;
+          state.ocr.selectedIndices.delete(origIdx);
+        }
+      });
+
+      data.auto_save = true;
+      data.created_count = Number(data.created_count || 0) + newlyCreated;
+      data.duplicate_count = data.items.filter((it) => it.status === "duplicate").length;
+      renderOcrResults();
+
+      showToast(newlyCreated > 0 ? `선택한 ${newlyCreated}건을 등록했어요!` : "선택한 내역이 이미 등록되어 있습니다.");
+      scheduleLiveRefresh();
+    } finally {
+      updateOcrSaveSelectedButton();
+    }
+  }
+
   /* ================= SMS SIMULATOR TAB ================= */
   function renderSampleSmsChips(samples) {
     const wrap = $("sample-sms-chips");
@@ -3127,6 +3544,53 @@
     $("btn-pin-disable").addEventListener("click", () => openPinSettingsModal("disable"));
     $("btn-pin-lock-now").addEventListener("click", handlePinLockNow);
     $("pin-settings-form").addEventListener("submit", handlePinSettingsSubmit);
+
+    // Screenshot OCR multi-upload controls
+    $("ocr-file-input").addEventListener("change", (e) => {
+      if (e.target.files && e.target.files.length > 0) {
+        handleOcrFiles(e.target.files);
+      }
+      e.target.value = "";
+    });
+    const dropzone = $("ocr-dropzone");
+    dropzone.addEventListener("dragover", (e) => {
+      e.preventDefault();
+      dropzone.classList.add("dragover");
+    });
+    dropzone.addEventListener("dragleave", () => {
+      dropzone.classList.remove("dragover");
+    });
+    dropzone.addEventListener("drop", (e) => {
+      e.preventDefault();
+      dropzone.classList.remove("dragover");
+      if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+        handleOcrFiles(e.dataTransfer.files);
+      }
+    });
+    document.addEventListener("paste", (e) => {
+      if (state.tab !== "simulator" || state.auth.locked) return;
+      const items = e.clipboardData && e.clipboardData.items;
+      if (!items) return;
+      const imgs = [];
+      for (let i = 0; i < items.length; i++) {
+        if (items[i].type && items[i].type.startsWith("image/")) {
+          const f = items[i].getAsFile();
+          if (f) imgs.push(f);
+        }
+      }
+      if (imgs.length > 0) {
+        e.preventDefault();
+        handleOcrFiles(imgs);
+      }
+    });
+    $("btn-ocr-save-selected").addEventListener("click", handleOcrSaveSelected);
+    $("btn-ocr-copy-to-sms").addEventListener("click", () => {
+      const txt = $("ocr-raw-text-content").textContent.trim();
+      if (!txt) return;
+      $("sms-text").value = txt;
+      runSmsPreview();
+      showToast("인식된 텍스트를 문자 입력 칸에 붙여넣었어요.");
+    });
 
     // Simulator controls
     $("sms-text").addEventListener("input", scheduleSmsPreview);

@@ -665,8 +665,80 @@
         </div>
       </section>
 
-      <!-- ================= TAB 3: 문자 테스트 (SMS SIMULATOR) ================= -->
-      <section id="view-simulator" class="tab-view" aria-label="카드 승인 문자 시뮬레이터">
+      <!-- ================= TAB 3: 문자 테스트 (SMS SIMULATOR + SCREENSHOT OCR) ================= -->
+      <section id="view-simulator" class="tab-view" aria-label="카드 승인 문자 및 사진 업로드">
+        <!-- Screenshot / Photo Multi-Transaction Auto-Upload Card -->
+        <article class="card ocr-card">
+          <div class="ocr-card-head">
+            <div>
+              <span class="sim-badge ocr-badge">📷 사진 자동 인식 · 다건 지원</span>
+              <h2 class="card-title">사진(스크린샷)으로 자동 업로드</h2>
+            </div>
+          </div>
+          <p class="card-subtitle">
+            카드 승인 문자 캡처나 카드사 이용내역 사진(1건~여러 건 포함, 여러 장 동시 선택 가능)을 올리면 자동으로 인식해 등록해 드려요.
+          </p>
+
+          <div class="ocr-toggle-row">
+            <div class="ocr-toggle-info">
+              <div class="setting-name">사진 올리면 바로 자동 등록</div>
+              <div class="setting-desc">끄면 인식 결과를 먼저 확인·선택한 뒤 등록할 수 있어요</div>
+            </div>
+            <label class="ios-switch" aria-label="사진 올리면 바로 자동 등록">
+              <input id="ocr-auto-save" type="checkbox" checked />
+              <span class="ios-slider"></span>
+            </label>
+          </div>
+
+          <input id="ocr-file-input" class="sr-only" type="file" accept="image/*" multiple />
+          <label id="ocr-dropzone" class="ocr-dropzone" for="ocr-file-input">
+            <span class="ocr-drop-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="5" width="18" height="14" rx="3"></rect>
+                <circle cx="8.5" cy="10.5" r="1.5"></circle>
+                <path d="M21 15l-4.5-4.5L7 19"></path>
+              </svg>
+            </span>
+            <strong class="ocr-drop-title">사진 선택 / 여러 장 가능 (앨범 · 스크린샷)</strong>
+            <span class="ocr-drop-sub">아이폰 사진첩 · 드래그 앤 드롭 · Mac 붙여넣기(⌘V) 지원</span>
+          </label>
+
+          <!-- Thumbnail Preview Strip -->
+          <div id="ocr-thumbs" class="ocr-thumbs hidden"></div>
+
+          <!-- Progress Banner -->
+          <div id="ocr-progress" class="ocr-progress hidden" role="status" aria-live="polite">
+            <span class="ocr-spinner" aria-hidden="true"></span>
+            <span id="ocr-progress-text">사진에서 카드 내역 인식 중...</span>
+          </div>
+
+          <!-- OCR Results Area -->
+          <div id="ocr-results-card" class="ocr-results-card hidden">
+            <div class="ocr-results-head">
+              <div id="ocr-results-summary" class="ocr-results-summary tabular"></div>
+              <span id="ocr-engine-badge" class="ocr-engine-badge">OCR</span>
+            </div>
+            <div id="ocr-results-list" class="ocr-results-list"></div>
+            <div id="ocr-preview-actions" class="ocr-preview-actions hidden">
+              <button id="btn-ocr-save-selected" class="btn-primary full-width" type="button">
+                선택한 0건 한 번에 등록하기
+              </button>
+            </div>
+            <details id="ocr-raw-text-details" class="ocr-raw-details hidden">
+              <summary class="ocr-raw-summary">
+                <span>인식된 원문 텍스트 보기</span>
+                <span class="accordion-chevron" aria-hidden="true">▾</span>
+              </summary>
+              <div class="ocr-raw-body">
+                <pre id="ocr-raw-text-content" class="raw-sms-text"></pre>
+                <button id="btn-ocr-copy-to-sms" class="btn-secondary full-width" type="button" style="margin-top:8px">
+                  아래 문자 입력 칸에 붙여넣기
+                </button>
+              </div>
+            </details>
+          </div>
+        </article>
+
         <article class="card sim-intro-card">
           <div class="sim-intro-head">
             <span class="sim-badge">실시간 웹훅 테스트</span>

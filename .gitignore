@@ -1,9 +1,11 @@
-# Local SQLite database & server logs (private financial data)
+# Local SQLite database, server logs & compiled local OCR cache (private/machine-specific)
 data/*.db
 data/*.db-wal
 data/*.db-shm
 data/*.log
 data/*.tmp
+data/mac_ocr
+data/.swift_module_cache/
 
 # Python artifacts
 __pycache__/

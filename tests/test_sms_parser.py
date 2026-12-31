@@ -12,7 +12,9 @@ from backend.sms_parser import (
     classify_category,
     classify_tax_special_type,
     detect_payment_method,
+    normalize_ocr_text,
     parse_card_sms,
+    parse_multi_card_sms,
 )
 
 EXPECTED_RESULT_KEYS = {
@@ -880,6 +882,296 @@ class TestYearEndTaxDeductionParsing(unittest.TestCase):
 
         self.assertTrue({"credit", "debit", "cash_receipt"}.issubset(methods))
         self.assertTrue({"transit", "culture", "market"}.issubset(specials))
+
+
+class TestOcrNormalizationAndMultiSms(unittest.TestCase):
+    REF_TIME = "2026-12-30T20:00:00"
+
+    def test_44_normalize_ocr_web_sender_and_fullwidth(self) -> None:
+        raw = "\ufeff［Weh발신］\u200b\n신한카드승언 홍*동（1234） 12/30 14：20\n12，500원 일시풀\n스타벅스"
+        norm = normalize_ocr_text(raw)
+        self.assertIn("[Web발신]", norm)
+        self.assertIn("신한카드승인", norm)
+        self.assertIn("(1234)", norm)
+        self.assertIn("14:20", norm)
+        self.assertIn("12,500원", norm)
+        self.assertIn("일시불", norm)
+        self.assertNotIn("\u200b", norm)
+        self.assertNotIn("\ufeff", norm)
+
+        self.assertEqual(normalize_ocr_text("[Web발선]\n내용"), "[Web발신]\n내용")
+        self.assertEqual(normalize_ocr_text("(Web발신)\n내용"), "[Web발신]\n내용")
+        self.assertEqual(normalize_ocr_text("Web발신\n내용"), "[Web발신]\n내용")
+
+    def test_45_normalize_ocr_digits_in_amounts_dates_without_corrupting_words(self) -> None:
+        raw = (
+            "[Weh발신]\n"
+            "신한카드승인 홍*동(1234) O5/12 O9:15\n"
+            "l2, 500원 일시풀\n"
+            "I2. 500원\n"
+            "APPLE.COM/BILL NETFLIX OLD NAVY I/O"
+        )
+        norm = normalize_ocr_text(raw)
+        self.assertIn("05/12", norm)
+        self.assertIn("09:15", norm)
+        self.assertIn("12,500원", norm)
+        self.assertEqual(norm.count("12,500원"), 2)
+        self.assertIn("APPLE.COM/BILL NETFLIX OLD NAVY I/O", norm)
+
+    def test_46_multi_sms_web_markers_mixed_issuers_approval_cancel_installment(self) -> None:
+        ocr_blob = (
+            "[Web발신]\n"
+            "카카오뱅크 체크카드 승인\n"
+            "홍*동(1122)\n"
+            "12/28 08:25\n"
+            "54,200원\n"
+            "티머니 후불교통\n"
+            "\n"
+            "[Web발신]\n"
+            "신한카드승인 홍*동(1234) 12/29 09:15\n"
+            "6,500원 일시불\n"
+            "스타벅스코리아\n"
+            "누적 342,500원\n"
+            "\n"
+            "[Web발신]\n"
+            "삼성카드승인 홍*동\n"
+            "5*6*\n"
+            "12/29 19:20\n"
+            "쿠팡(주)\n"
+            "135,900원 3개월\n"
+            "누적1,234,567원\n"
+            "\n"
+            "[Web발신]\n"
+            "현대카드 승인취소\n"
+            "홍*동\n"
+            "26,500원 일시불\n"
+            "12/30 12:15 교촌치킨 역삼점"
+        )
+        items = parse_multi_card_sms(ocr_blob, received_at=self.REF_TIME)
+        self.assertEqual(len(items), 4)
+
+        self.assertEqual(items[0]["card_company"], "카카오뱅크")
+        self.assertEqual(items[0]["payment_method"], "debit")
+        self.assertEqual(items[0]["tax_special_type"], "transit")
+        self.assertEqual(items[0]["amount"], 54200)
+
+        # Must NOT inherit debit from first message's 카카오뱅크
+        self.assertEqual(items[1]["card_company"], "신한카드")
+        self.assertEqual(items[1]["payment_method"], "credit")
+        self.assertEqual(items[1]["merchant"], "스타벅스코리아")
+        self.assertEqual(items[1]["amount"], 6500)
+
+        self.assertEqual(items[2]["card_company"], "삼성카드")
+        self.assertEqual(items[2]["installment_months"], 3)
+        self.assertEqual(items[2]["amount"], 135900)
+
+        self.assertEqual(items[3]["card_company"], "현대카드")
+        self.assertEqual(items[3]["tx_type"], "cancel")
+        self.assertEqual(items[3]["amount"], -26500)
+
+    def test_47_imessage_timestamp_dividers_without_web_marker(self) -> None:
+        ocr_blob = (
+            "어제 오후 2:15\n"
+            "삼성카드승인 홍*동\n"
+            "45,900원 3개월\n"
+            "12/29 14:15 쿠팡(주)\n"
+            "오늘 오전 9:10\n"
+            "삼성카드승인 홍*동\n"
+            "6,500원 일시불\n"
+            "12/30 09:10 스타벅스 강남점\n"
+            "2026년 12월 30일\n"
+            "오후 6:40\n"
+            "삼성카드승인취소 홍*동\n"
+            "45,900원 일시불\n"
+            "12/30 18:40 쿠팡(주)"
+        )
+        items = parse_multi_card_sms(ocr_blob, received_at=self.REF_TIME)
+        self.assertEqual(len(items), 3)
+        self.assertEqual([it["amount"] for it in items], [45900, 6500, -45900])
+        self.assertEqual([it["merchant"] for it in items], ["쿠팡(주)", "스타벅스 강남점", "쿠팡(주)"])
+        self.assertEqual(items[0]["installment_months"], 3)
+        self.assertEqual(items[2]["tx_type"], "cancel")
+
+    def test_48_repeated_issuer_headers_stuck_without_blank_lines(self) -> None:
+        ocr_blob = (
+            "KB국민카드승인\n"
+            "홍*동님\n"
+            "12/28 09:15\n"
+            "4,500원\n"
+            "일시불\n"
+            "투썸플레이스\n"
+            "KB국민카드승인취소\n"
+            "홍*동님\n"
+            "12/28 09:20\n"
+            "4,500원\n"
+            "투썸플레이스\n"
+            "신한카드승인 홍*동(1234) 12/29 12:30 15,000원 일시불 배달의민족\n"
+            "우리(4321)승인 홍*동님 12/30 18:10 22,000원 일시불 교보문고 강남점"
+        )
+        items = parse_multi_card_sms(ocr_blob, received_at=self.REF_TIME)
+        self.assertEqual(len(items), 4)
+        self.assertEqual(
+            [(it["card_company"], it["amount"], it["merchant"]) for it in items],
+            [
+                ("KB국민카드", 4500, "투썸플레이스"),
+                ("KB국민카드", -4500, "투썸플레이스"),
+                ("신한카드", 15000, "배달의민족"),
+                ("우리카드", 22000, "교보문고 강남점"),
+            ],
+        )
+
+    def test_49_ocr_typos_end_to_end_in_multi_sms(self) -> None:
+        ocr_blob = (
+            "[Weh발신]\n"
+            "신한카드승언 홍*동(1234) 12/29 O9:15\n"
+            "l2, 500원 일시풀\n"
+            "스타벅스 강남점\n"
+            "누척 342,500원\n"
+            "(Web발신)\n"
+            "현대카드 승인 홍*동 12/3O 18:20 I8. 900원 일시풀 배달의민족"
+        )
+        items = parse_multi_card_sms(ocr_blob, received_at=self.REF_TIME)
+        self.assertEqual(len(items), 2)
+        self.assertEqual(items[0]["amount"], 12500)
+        self.assertEqual(items[0]["accumulated_amount"], 342500)
+        self.assertEqual(items[0]["tx_datetime"], "2026-12-29T09:15:00")
+        self.assertEqual(items[1]["amount"], 18900)
+        self.assertEqual(items[1]["tx_datetime"], "2026-12-30T18:20:00")
+        self.assertEqual(items[1]["merchant"], "배달의민족")
+
+    def test_50_card_app_usage_history_single_line_rows(self) -> None:
+        ocr_blob = (
+            "신한카드 이용내역\n"
+            "2026년 12월\n"
+            "총 이용금액 102,400원\n"
+            "12/30 스타벅스 강남점 6,500원\n"
+            "12.29 쿠팡 45,900원 일시불\n"
+            "12/28 올리브영 역삼점 32,000원 3개월\n"
+            "12/27 교보문고 강남점 -18,000원 취소"
+        )
+        items = parse_multi_card_sms(ocr_blob, received_at=self.REF_TIME)
+        self.assertEqual(len(items), 4)
+        for it in items:
+            self.assertEqual(it["card_company"], "신한카드")
+        self.assertEqual(items[0]["merchant"], "스타벅스 강남점")
+        self.assertEqual(items[0]["amount"], 6500)
+        self.assertEqual(items[0]["tx_datetime"], "2026-12-30T00:00:00")
+
+        self.assertEqual(items[1]["merchant"], "쿠팡")
+        self.assertEqual(items[1]["amount"], 45900)
+        self.assertEqual(items[1]["tx_datetime"], "2026-12-29T00:00:00")
+
+        self.assertEqual(items[2]["merchant"], "올리브영 역삼점")
+        self.assertEqual(items[2]["amount"], 32000)
+        self.assertEqual(items[2]["installment_months"], 3)
+
+        self.assertEqual(items[3]["merchant"], "교보문고 강남점")
+        self.assertEqual(items[3]["amount"], -18000)
+        self.assertEqual(items[3]["tx_type"], "cancel")
+        self.assertEqual(items[3]["tax_special_type"], "culture")
+
+    def test_51_card_app_usage_history_two_line_pairs(self) -> None:
+        ocr_blob = (
+            "삼성카드 이용내역\n"
+            "스타벅스 강남점\n"
+            "12/30 14:20  6,500원\n"
+            "쿠팡(주)\n"
+            "12/29 19:20  45,900원 3개월\n"
+            "배달의민족\n"
+            "12/28 20:10  22,000원 일시불"
+        )
+        items = parse_multi_card_sms(ocr_blob, received_at=self.REF_TIME)
+        self.assertEqual(len(items), 3)
+        self.assertEqual(
+            [(it["card_company"], it["merchant"], it["amount"], it["installment_months"]) for it in items],
+            [
+                ("삼성카드", "스타벅스 강남점", 6500, 0),
+                ("삼성카드", "쿠팡(주)", 45900, 3),
+                ("삼성카드", "배달의민족", 22000, 0),
+            ],
+        )
+        self.assertEqual(items[0]["tx_datetime"], "2026-12-30T14:20:00")
+
+    def test_52_card_app_usage_history_with_korean_date_headers_and_debit(self) -> None:
+        ocr_blob = (
+            "카카오뱅크 체크카드 이용내역\n"
+            "12월 30일\n"
+            "스타벅스 강남점\n"
+            "14:20  6,500원\n"
+            "GS25 역삼점\n"
+            "18:45  4,200원\n"
+            "12월 29일\n"
+            "쿠팡(주)\n"
+            "11:10  35,000원"
+        )
+        items = parse_multi_card_sms(ocr_blob, received_at=self.REF_TIME)
+        self.assertEqual(len(items), 3)
+        for it in items:
+            self.assertEqual(it["card_company"], "카카오뱅크")
+            self.assertEqual(it["payment_method"], "debit")
+        self.assertEqual(items[0]["tx_datetime"], "2026-12-30T14:20:00")
+        self.assertEqual(items[1]["tx_datetime"], "2026-12-30T18:45:00")
+        self.assertEqual(items[2]["tx_datetime"], "2026-12-29T11:10:00")
+        self.assertEqual([it["amount"] for it in items], [6500, 4200, 35000])
+
+    def test_53_headerless_usage_rows_fallback_to_etc_card(self) -> None:
+        ocr_blob = (
+            "12/30 스타벅스 강남점 6,500원\n"
+            "12.29 쿠팡 45,900원 일시불"
+        )
+        items = parse_multi_card_sms(ocr_blob, received_at=self.REF_TIME)
+        self.assertEqual(len(items), 2)
+        self.assertEqual(items[0]["card_company"], "기타카드")
+        self.assertEqual(items[0]["merchant"], "스타벅스 강남점")
+        self.assertEqual(items[1]["card_company"], "기타카드")
+        self.assertEqual(items[1]["merchant"], "쿠팡")
+
+    def test_54_sender_number_in_screenshot_header_infers_issuer(self) -> None:
+        ocr_blob = (
+            "1544-7200 >\n"
+            "오늘 오전 11:30\n"
+            "[Web발신]\n"
+            "승인 홍*동(1234) 12/30 11:30 12,000원 일시불 버거킹\n"
+            "[Web발신]\n"
+            "승인 홍*동(1234) 12/30 13:15 5,500원 일시불 이디야커피"
+        )
+        items = parse_multi_card_sms(ocr_blob, received_at=self.REF_TIME)
+        self.assertEqual(len(items), 2)
+        self.assertEqual(items[0]["card_company"], "신한카드")
+        self.assertEqual(items[1]["card_company"], "신한카드")
+
+    def test_55_dedup_identical_messages_preserving_order(self) -> None:
+        sms1 = "[Web발신]\n신한카드승인 홍*동(1234) 12/30 09:15 6,500원 일시불 스타벅스"
+        sms2 = "[Web발신]\n삼성카드승인 홍*동 12/30 12:30 15,000원 일시불 김밥천국"
+        ocr_blob = f"{sms1}\n\n{sms2}\n\n{sms1}"
+        items = parse_multi_card_sms(ocr_blob, received_at=self.REF_TIME)
+        self.assertEqual(len(items), 2)
+        self.assertEqual([it["card_company"] for it in items], ["신한카드", "삼성카드"])
+
+    def test_56_single_sms_and_overseas_decimal_date_guard(self) -> None:
+        sms = "[Web발신]\n신한카드해외승인 홍*동(1234)\nUSD 12.15\nNETFLIX.COM"
+        items = parse_multi_card_sms(sms, received_at="2026-05-20T12:00:00")
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["currency"], "USD")
+        # Must NOT misread "12.15" in "USD 12.15" as Dec 15
+        self.assertEqual(items[0]["tx_datetime"], "2026-05-20T12:00:00")
+
+    def test_57_empty_and_non_card_screenshots_return_empty_list(self) -> None:
+        non_card_blobs = [
+            "",
+            "   \n\n  ",
+            "안녕하세요 오늘 저녁 7시에 강남역에서 만나요!",
+            "오늘 장볼 것\n사과 5,000원\n우유 3,000원",
+            "[Web발신] 신한카드 본인확인 인증번호 [482910]을 입력해주세요.",
+            "[Web발신] (광고) 삼성카드 50,000원 캐시백 이벤트! 무료수신거부 080-123-4567",
+            "[Web발신] 카카오뱅크 입금 500,000원 홍길동 잔액 1,234,567원",
+        ]
+        for blob in non_card_blobs:
+            self.assertEqual(
+                parse_multi_card_sms(blob, received_at=self.REF_TIME),
+                [],
+                f"Expected [] for non-card blob: {blob!r}",
+            )
 
 
 if __name__ == "__main__":

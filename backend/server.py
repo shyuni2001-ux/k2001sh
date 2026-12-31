@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import base64
 import datetime as dt
+import email.parser
+import email.policy
 import hashlib
 import hmac
 import ipaddress
@@ -27,6 +30,7 @@ from typing import Any
 from backend import __version__
 from backend.analytics import compute_analytics_summary
 from backend.database import Database
+from backend.ocr_service import extract_transactions_from_image, get_ocr_capabilities
 from backend.sms_parser import (
     CARD_COMPANIES,
     CATEGORIES,
@@ -568,7 +572,7 @@ class LedgerRequestHandler(BaseHTTPRequestHandler):
         if self.command != "HEAD":
             self.wfile.write(body)
 
-    def _read_body_bytes(self) -> bytes:
+    def _read_body_bytes(self, max_bytes: int = 2 * 1024 * 1024) -> bytes:
         length_header = self.headers.get("Content-Length")
         if not length_header:
             return b""
@@ -578,13 +582,12 @@ class LedgerRequestHandler(BaseHTTPRequestHandler):
             return b""
         if length <= 0:
             return b""
-        # Guard against excessively large payloads (2 MB cap).
-        if length > 2 * 1024 * 1024:
+        if length > max_bytes:
             raise ValueError("요청 본문이 너무 큽니다.")
         return self.rfile.read(length)
 
-    def _read_json_body(self) -> dict[str, Any]:
-        raw = self._read_body_bytes()
+    def _read_json_body(self, max_bytes: int = 2 * 1024 * 1024) -> dict[str, Any]:
+        raw = self._read_body_bytes(max_bytes=max_bytes)
         if not raw.strip():
             return {}
         try:
@@ -777,6 +780,10 @@ class LedgerRequestHandler(BaseHTTPRequestHandler):
 
             if path == "/api/sms/preview":
                 self._handle_sms_preview(params)
+                return
+
+            if path == "/api/sms/ocr":
+                self._handle_sms_ocr(params)
                 return
 
             if path == "/api/transactions":
@@ -1035,6 +1042,7 @@ class LedgerRequestHandler(BaseHTTPRequestHandler):
         stats = self.server.db.get_meta_stats()
         base_url, is_cloud = self._get_public_base_url()
         webhook_url_local = f"{base_url}/api/sms"
+        ocr_caps = get_ocr_capabilities(self.server.db.db_path.parent)
         self._send_json(
             HTTPStatus.OK,
             {
@@ -1053,6 +1061,8 @@ class LedgerRequestHandler(BaseHTTPRequestHandler):
                 "policy_feed_url": settings["policy_feed_url"],
                 "pin_enabled": settings["pin_enabled"],
                 "pin_length": settings["pin_length"],
+                "ocr_available": ocr_caps["available"],
+                "ocr_engine": ocr_caps["engine"],
                 "demo_mode": stats["demo_mode"],
                 "demo_count": stats["demo_count"],
                 "total_count": stats["total_count"],
@@ -1138,6 +1148,261 @@ class LedgerRequestHandler(BaseHTTPRequestHandler):
             HTTPStatus.OK,
             {"ok": bool(parsed.get("parsed")), "parsed": parsed},
         )
+
+    @staticmethod
+    def _decode_base64_image(raw_b64: str, fallback_mime: str = "") -> tuple[bytes, str]:
+        text = str(raw_b64 or "").strip()
+        mime = fallback_mime
+        if text.startswith("data:") and "," in text:
+            header, text = text.split(",", 1)
+            if ";" in header:
+                mime_part = header[5:].split(";", 1)[0].strip()
+                if mime_part:
+                    mime = mime_part
+        if not text:
+            raise ValueError("이미지 base64 데이터가 비어 있습니다.")
+        try:
+            decoded = base64.b64decode(text, validate=False)
+        except Exception as exc:
+            raise ValueError(f"유효하지 않은 base64 이미지 데이터입니다: {exc}") from exc
+        if not decoded:
+            raise ValueError("디코딩된 이미지 데이터가 비어 있습니다.")
+        return decoded, mime
+
+    def _extract_ocr_request(
+        self,
+        params: dict[str, list[str]],
+    ) -> tuple[list[tuple[str, bytes, str]], bool, str | None]:
+        """Parse JSON base64 or multipart/form-data OCR upload (up to 20 MB, max 10 images)."""
+        max_ocr_bytes = 20 * 1024 * 1024
+        content_type_full = self.headers.get("Content-Type") or ""
+        content_type = content_type_full.split(";", 1)[0].strip().lower()
+
+        auto_save = True
+        auto_save_q = _parse_optional_str(params, "auto_save")
+        if auto_save_q is not None:
+            auto_save = auto_save_q.lower() not in ("false", "0", "no")
+        received_at = _parse_optional_str(params, "received_at")
+
+        images: list[tuple[str, bytes, str]] = []
+
+        if content_type == "multipart/form-data":
+            raw_body = self._read_body_bytes(max_bytes=max_ocr_bytes)
+            mime_wire = (
+                f"Content-Type: {content_type_full}\r\nMIME-Version: 1.0\r\n\r\n".encode("latin-1")
+                + raw_body
+            )
+            msg = email.parser.BytesParser(policy=email.policy.default).parsebytes(mime_wire)
+            if not msg.is_multipart():
+                raise ValueError("유효하지 않은 multipart/form-data 요청입니다.")
+
+            img_idx = 0
+            for part in msg.iter_parts():
+                name = (part.get_param("name", header="content-disposition") or "").strip().lower()
+                filename = part.get_filename()
+                part_ct = (part.get_content_type() or "").lower()
+                payload = part.get_payload(decode=True) or b""
+
+                if filename or part_ct.startswith("image/"):
+                    if not payload:
+                        continue
+                    img_idx += 1
+                    safe_name = filename or f"image_{img_idx}.png"
+                    images.append((safe_name, payload, part_ct))
+                elif name == "auto_save":
+                    val = payload.decode("utf-8", errors="replace").strip().lower()
+                    if val:
+                        auto_save = val not in ("false", "0", "no")
+                elif name == "received_at":
+                    val = payload.decode("utf-8", errors="replace").strip()
+                    if val:
+                        received_at = val
+        else:
+            body = self._read_json_body(max_bytes=max_ocr_bytes)
+            if "auto_save" in body and body["auto_save"] is not None:
+                val = body["auto_save"]
+                if isinstance(val, str):
+                    auto_save = val.strip().lower() not in ("false", "0", "no")
+                else:
+                    auto_save = bool(val)
+            if body.get("received_at"):
+                received_at = str(body["received_at"]).strip()
+
+            raw_list = body.get("images")
+            if isinstance(raw_list, list):
+                for idx, item in enumerate(raw_list, start=1):
+                    if not isinstance(item, dict):
+                        raise ValueError(f"images[{idx - 1}]는 객체여야 합니다.")
+                    b64_str = item.get("data_base64") or item.get("data") or item.get("base64")
+                    if not b64_str:
+                        raise ValueError(f"images[{idx - 1}]에 data_base64가 필요합니다.")
+                    fname = str(item.get("filename") or f"image_{idx}.png")
+                    mime = str(item.get("mime_type") or "")
+                    img_bytes, resolved_mime = self._decode_base64_image(str(b64_str), mime)
+                    images.append((fname, img_bytes, resolved_mime))
+            elif body.get("data_base64") or body.get("data") or body.get("base64"):
+                b64_str = body.get("data_base64") or body.get("data") or body.get("base64")
+                fname = str(body.get("filename") or "image_1.png")
+                mime = str(body.get("mime_type") or "")
+                img_bytes, resolved_mime = self._decode_base64_image(str(b64_str), mime)
+                images.append((fname, img_bytes, resolved_mime))
+
+        if not images:
+            raise ValueError("업로드할 이미지 파일이 없습니다.")
+        if len(images) > 10:
+            raise ValueError("한 번에 최대 10장의 이미지만 업로드할 수 있습니다.")
+
+        return images, auto_save, received_at
+
+    def _handle_sms_ocr(self, params: dict[str, list[str]]) -> None:
+        images, auto_save, received_at = self._extract_ocr_request(params)
+        data_dir = self.server.db.db_path.parent
+
+        raw_texts: list[dict[str, Any]] = []
+        result_items: list[dict[str, Any]] = []
+        ocr_errors: list[str] = []
+        engine_used = "none"
+        created_count = 0
+        duplicate_count = 0
+        created_txs: list[dict[str, Any]] = []
+        seen_hashes_preview: set[str] = set()
+
+        for filename, img_bytes, mime_type in images:
+            ocr_res = extract_transactions_from_image(
+                img_bytes,
+                filename=filename,
+                mime_type=mime_type,
+                received_at=received_at,
+                data_dir=data_dir,
+            )
+            if not ocr_res.get("ok"):
+                err_text = str(ocr_res.get("error") or "OCR 처리 실패")
+                ocr_errors.append(f"{filename}: {err_text}")
+                raw_texts.append({"filename": filename, "text": "", "count": 0, "error": err_text})
+                continue
+
+            if engine_used == "none" and ocr_res.get("engine"):
+                engine_used = str(ocr_res["engine"])
+
+            parsed_list = list(ocr_res.get("items") or [])
+            raw_texts.append(
+                {
+                    "filename": filename,
+                    "text": str(ocr_res.get("raw_text") or ""),
+                    "count": len(parsed_list),
+                }
+            )
+
+            for parsed in parsed_list:
+                if auto_save:
+                    tx_data = {
+                        "card_company": parsed["card_company"],
+                        "card_last4": parsed.get("card_last4"),
+                        "amount": parsed["amount"],
+                        "raw_amount": parsed["raw_amount"],
+                        "currency": parsed.get("currency") or "KRW",
+                        "merchant": parsed["merchant"],
+                        "category": parsed["category"],
+                        "tx_type": parsed["tx_type"],
+                        "installment_months": parsed.get("installment_months", 0),
+                        "accumulated_amount": parsed.get("accumulated_amount"),
+                        "tx_datetime": parsed["tx_datetime"],
+                        "memo": "",
+                        "raw_sms": parsed.get("raw_sms", ""),
+                        "sender": parsed.get("sender", ""),
+                        "dedup_hash": parsed.get("dedup_hash"),
+                        "payment_method": parsed.get("payment_method", "credit"),
+                        "tax_special_type": parsed.get("tax_special_type", "none"),
+                        "is_demo": 0,
+                    }
+                    tx, is_dup = self.server.db.create_transaction(tx_data)
+                    if is_dup:
+                        duplicate_count += 1
+                        result_items.append(
+                            {
+                                "filename": filename,
+                                "status": "duplicate",
+                                "parsed": parsed,
+                                "transaction": tx,
+                            }
+                        )
+                    else:
+                        created_count += 1
+                        created_txs.append(tx)
+                        result_items.append(
+                            {
+                                "filename": filename,
+                                "status": "created",
+                                "parsed": parsed,
+                                "transaction": tx,
+                            }
+                        )
+                else:
+                    dhash = str(parsed.get("dedup_hash") or "")
+                    existing = self.server.db.get_by_dedup_hash(dhash) if dhash else None
+                    if existing is not None or (dhash and dhash in seen_hashes_preview):
+                        duplicate_count += 1
+                        result_items.append(
+                            {
+                                "filename": filename,
+                                "status": "duplicate",
+                                "parsed": parsed,
+                                "transaction": existing,
+                            }
+                        )
+                    else:
+                        if dhash:
+                            seen_hashes_preview.add(dhash)
+                        result_items.append(
+                            {
+                                "filename": filename,
+                                "status": "ready",
+                                "parsed": parsed,
+                                "transaction": None,
+                            }
+                        )
+
+        if ocr_errors and len(ocr_errors) == len(images):
+            self._send_json(
+                HTTPStatus.UNPROCESSABLE_ENTITY,
+                {
+                    "ok": False,
+                    "engine": engine_used,
+                    "auto_save": auto_save,
+                    "image_count": len(images),
+                    "detected_count": 0,
+                    "created_count": 0,
+                    "duplicate_count": 0,
+                    "raw_texts": raw_texts,
+                    "items": [],
+                    "error": "; ".join(ocr_errors),
+                },
+            )
+            return
+
+        if auto_save and created_count > 0:
+            if created_count == 1:
+                self.server.broker.broadcast("transaction_created", {"transaction": created_txs[0]})
+            else:
+                self.server.broker.broadcast(
+                    "data_reset",
+                    {"action": "ocr_upload", "created_count": created_count},
+                )
+
+        payload: dict[str, Any] = {
+            "ok": True,
+            "engine": engine_used,
+            "auto_save": auto_save,
+            "image_count": len(images),
+            "detected_count": len(result_items),
+            "created_count": created_count,
+            "duplicate_count": duplicate_count,
+            "raw_texts": raw_texts,
+            "items": result_items,
+        }
+        if ocr_errors:
+            payload["warnings"] = ocr_errors
+        self._send_json(HTTPStatus.OK, payload)
 
     def _handle_list_transactions(self, params: dict[str, list[str]]) -> None:
         year = _parse_optional_int(params, "year")

@@ -434,6 +434,121 @@ _NON_TX_SPAM_RE = re.compile(
     r"카드발급|발급완료|배송안내|수령완료|이벤트\s*안내)"
 )
 
+# OCR normalization helpers
+_ZERO_WIDTH_RE = re.compile(r"[\u200b\u200c\u200d\ufeff\u2060\u00ad]")
+_FULLWIDTH_TRANS = str.maketrans(
+    "［］（），：．／－＋￦＄０１２３４５６７８９",
+    "[](),:./-+₩$0123456789",
+)
+_OCR_WEB_SENDER_RE = re.compile(
+    r"(?:[\[\(【]\s*(?:w[ea][bhld]|web|meb|veb)\s*발[신선]\s*[\]\)】]|"
+    r"(?:^|(?<=\n))[ \t]*(?:w[ea][bhld]|web)\s*발[신선](?=[ \t]*[\n\s]))",
+    re.IGNORECASE,
+)
+_OCR_OVERSEAS_SENDER_RE = re.compile(r"[\[\(【]\s*(국외|국제)\s*발[신선]\s*[\]\)】]")
+_OCR_AMOUNT_RE = re.compile(
+    r"(?<![A-Za-z가-힣0-9:/.\-])(-?[ \t]*)([0-9lI|Oo]+(?:[ \t]*[,.][ \t]*[0-9lI|Oo]{3})+)([ \t]*원)|"
+    r"(?<![A-Za-z가-힣0-9:/.\-])(-?[ \t]*)([0-9lI|Oo]{2,7})([ \t]*원)"
+)
+_OCR_DATE_RE = re.compile(
+    r"(?<![A-Za-z가-힣0-9])([0-9OoIl]{2,4})([/.\-])([0-9OoIl]{1,2})(?:([/.\-])([0-9OoIl]{1,2}))?(?![A-Za-z가-힣0-9])"
+)
+_OCR_TIME_RE = re.compile(
+    r"(?<![A-Za-z가-힣0-9])([0-9OoIl]{1,2})[ \t]*:[ \t]*([0-9OoIl]{2})(?::([0-9OoIl]{2}))?(?![A-Za-z가-힣0-9])"
+)
+_OCR_DIGIT_TRANS = str.maketrans("lI|Oo", "11100")
+
+
+def _fix_ocr_amount_match(m: re.Match[str]) -> str:
+    sign = m.group(1) if m.group(2) is not None else m.group(4)
+    body = m.group(2) if m.group(2) is not None else m.group(5)
+    won = m.group(3) if m.group(2) is not None else m.group(6)
+    # Require at least one actual digit so random words aren't mutated
+    if not any(ch.isdigit() for ch in body):
+        return m.group(0)
+    fixed = body.translate(_OCR_DIGIT_TRANS)
+    # Collapse spaces around commas/dots inside amounts (e.g. "12, 500" -> "12,500")
+    fixed = re.sub(r"[ \t]*,[ \t]*", ",", fixed)
+    fixed = re.sub(r"[ \t]*\.[ \t]*", ".", fixed)
+    # In KRW amounts, a dot followed by 3 digits is an OCR dot-for-comma artifact
+    fixed = re.sub(r"(?<=\d)\.(?=\d{3}(?:[,.]|$))", ",", fixed)
+    sign_clean = "-" if "-" in sign else ""
+    won_clean = "원" if won.strip() == "원" else won
+    return f"{sign_clean}{fixed}{won_clean}"
+
+
+def _fix_ocr_date_match(m: re.Match[str]) -> str:
+    p1, sep1, p2, sep2, p3 = m.group(1), m.group(2), m.group(3), m.group(4), m.group(5)
+    raw_digits = p1 + p2 + (p3 or "")
+    # Must contain at least one actual digit and at least one OCR-confused letter to touch it
+    if not any(ch.isdigit() for ch in raw_digits):
+        return m.group(0)
+    if not any(ch in "OoIl" for ch in raw_digits):
+        return m.group(0)
+
+    c1 = p1.translate(_OCR_DIGIT_TRANS)
+    c2 = p2.translate(_OCR_DIGIT_TRANS)
+    c3 = p3.translate(_OCR_DIGIT_TRANS) if p3 else None
+
+    if c3 is not None:
+        if sep1 != sep2:
+            return m.group(0)
+        y, mo, d = int(c1), int(c2), int(c3)
+        if not ((2000 <= y <= 2099 or 20 <= y <= 39) and 1 <= mo <= 12 and 1 <= d <= 31):
+            return m.group(0)
+        return f"{c1}{sep1}{c2}{sep2}{c3}"
+
+    if len(c1) > 2:
+        return m.group(0)
+    mo, d = int(c1), int(c2)
+    if not (1 <= mo <= 12 and 1 <= d <= 31):
+        return m.group(0)
+    return f"{c1}{sep1}{c2}"
+
+
+def _fix_ocr_time_match(m: re.Match[str]) -> str:
+    h_raw, mi_raw, s_raw = m.group(1), m.group(2), m.group(3)
+    combined = h_raw + mi_raw + (s_raw or "")
+    if not any(ch.isdigit() for ch in combined):
+        return m.group(0)
+    h = h_raw.translate(_OCR_DIGIT_TRANS)
+    mi = mi_raw.translate(_OCR_DIGIT_TRANS)
+    s = s_raw.translate(_OCR_DIGIT_TRANS) if s_raw else None
+    if not (0 <= int(h) <= 23 and 0 <= int(mi) <= 59):
+        return m.group(0)
+    if s is not None and not (0 <= int(s) <= 59):
+        return m.group(0)
+    return f"{h}:{mi}:{s}" if s is not None else f"{h}:{mi}"
+
+
+def normalize_ocr_text(text: str) -> str:
+    """Clean common Korean OCR artifacts without corrupting normal SMS text."""
+    if not isinstance(text, str) or not text:
+        return ""
+
+    out = text.replace("\r\n", "\n").replace("\r", "\n")
+    out = _ZERO_WIDTH_RE.sub("", out)
+    out = out.replace("\u00a0", " ").replace("\u3000", " ")
+    out = out.translate(_FULLWIDTH_TRANS)
+
+    # Normalize [Web발신] / [국외발신] / [국제발신] OCR variants
+    out = _OCR_WEB_SENDER_RE.sub("[Web발신]", out)
+    out = _OCR_OVERSEAS_SENDER_RE.sub(lambda m: f"[{m.group(1)}발신]", out)
+
+    # Common Korean card SMS OCR word confusions
+    out = re.sub(r"일시[풀물불]", "일시불", out)
+    out = re.sub(r"(?<=[카드체크외\s\]\)])승언(?=$|[\s\(\[가-힣0-9])", "승인", out)
+    out = re.sub(r"누척(?=[ \t]*[\d,]+)", "누적", out)
+
+    # Surgical digit-confusion fixes inside amounts, dates, and times only
+    out = _OCR_AMOUNT_RE.sub(_fix_ocr_amount_match, out)
+    out = _OCR_DATE_RE.sub(_fix_ocr_date_match, out)
+    out = _OCR_TIME_RE.sub(_fix_ocr_time_match, out)
+
+    # Collapse excessive spaces within lines while keeping newlines intact
+    lines = [re.sub(r"[ \t]{2,}", " ", ln).strip() for ln in out.split("\n")]
+    return "\n".join(lines).strip()
+
 _CARD_TX_SIGNAL_RE = re.compile(
     r"(?:승인|결제|취소|일시불|할부|체크|신용|카드|해외이용|해외승인|사용|현금\s*영수증)"
 )
@@ -513,7 +628,8 @@ _DT_FULL_DATE_ONLY_RE = re.compile(
 )
 
 _DT_MD_ONLY_RE = re.compile(
-    r"(?<!\d)(0?[1-9]|1[0-2])\s*[/월]\s*(0?[1-9]|[12]\d|3[01])일?(?!\d)"
+    r"(?<!\d)(0?[1-9]|1[0-2])\s*[/월]\s*(0?[1-9]|[12]\d|3[01])일?(?!\d)|"
+    r"(?<![\d.$€¥£])(0?[1-9]|1[0-2])\.(0[1-9]|[12]\d|3[01])(?=$|\s|\([월화수목금토일]\))"
 )
 
 # Category rules: ordered carefully so specific compounds win over generic stems
@@ -1431,9 +1547,17 @@ def _extract_datetime(text: str, ref: datetime) -> tuple[str, bool]:
         if dt is not None:
             return dt.strftime("%Y-%m-%dT%H:%M:%S"), True
 
-    m = _DT_MD_ONLY_RE.search(text)
+    # Strip foreign currency amounts before date-only MD matching so "USD 12.15"
+    # is never confused with Dec 15 ("12.15").
+    text_for_md_only = _FOREIGN_CODE_FIRST_RE.sub(" ", text)
+    text_for_md_only = _FOREIGN_CODE_AFTER_RE.sub(" ", text_for_md_only)
+    text_for_md_only = _FOREIGN_SYMBOL_RE.sub(" ", text_for_md_only)
+    text_for_md_only = _FOREIGN_KO_RE.sub(" ", text_for_md_only)
+
+    m = _DT_MD_ONLY_RE.search(text_for_md_only)
     if m:
-        month, day = int(m.group(1)), int(m.group(2))
+        month = int(m.group(1) or m.group(3))
+        day = int(m.group(2) or m.group(4))
         dt = _resolve_year_for_md(month, day, 0, 0, 0, ref)
         if dt is not None:
             return dt.strftime("%Y-%m-%dT%H:%M:%S"), True
@@ -1718,12 +1842,16 @@ def _fail_result(raw_sms: str, sender: str, error: str, tx_datetime: str = "") -
     }
 
 
-def parse_card_sms(
+def _parse_single_card_sms(
     text: str,
     sender: str = "",
     received_at: str | None = None,
+    *,
+    fallback_card_company: str | None = None,
+    fallback_payment_method: str | None = None,
+    allow_usage_row: bool = False,
 ) -> dict[str, Any]:
-    """Parse a Korean card approval or cancellation SMS into structured data."""
+    """Internal single-transaction parser shared by parse_card_sms and parse_multi_card_sms."""
     raw_sms = text if isinstance(text, str) else ""
     sender_clean = (sender or "").strip() if isinstance(sender, str) else ""
     ref_dt = _parse_reference_datetime(received_at)
@@ -1732,7 +1860,9 @@ def parse_card_sms(
     if not raw_sms.strip():
         return _fail_result(raw_sms, sender_clean, "빈 메시지입니다.", default_iso)
 
-    normalized_text = raw_sms.replace("\r\n", "\n").replace("\r", "\n").strip()
+    normalized_text = normalize_ocr_text(raw_sms)
+    if not normalized_text:
+        return _fail_result(raw_sms, sender_clean, "빈 메시지입니다.", default_iso)
 
     # Reject non-transaction SMS early (declined/rejected, OTP/auth, ads, statements)
     if _REJECTED_TX_RE.search(normalized_text):
@@ -1746,6 +1876,12 @@ def parse_card_sms(
         )
 
     card_company, known_company = _detect_card_company(normalized_text, sender_clean)
+    used_fallback_company = False
+    if not known_company and fallback_card_company and fallback_card_company in CARD_COMPANIES:
+        card_company = fallback_card_company
+        known_company = card_company != "기타카드"
+        used_fallback_company = True
+
     has_tx_signal = bool(_CARD_TX_SIGNAL_RE.search(normalized_text))
 
     # Reject pure bank deposit/withdrawal alerts without card transaction signal
@@ -1766,11 +1902,16 @@ def parse_card_sms(
             raw_sms, sender_clean, "결제 금액을 찾을 수 없습니다.", default_iso
         )
 
-    # Must have either a recognized card company/sender or a card transaction keyword
+    # Date & time
+    tx_datetime, found_dt = _extract_datetime(text_no_acc, ref_dt)
+
+    # Must have either a recognized card company/sender, a card transaction keyword,
+    # or usage-row mode with a date/fallback context
     if not known_company and not has_tx_signal:
-        return _fail_result(
-            raw_sms, sender_clean, "카드 승인/결제 형식이 아닙니다.", default_iso
-        )
+        if not (allow_usage_row and found_dt):
+            return _fail_result(
+                raw_sms, sender_clean, "카드 승인/결제 형식이 아닙니다.", default_iso
+            )
 
     # Determine approval vs cancel
     is_cancel = bool(_CANCEL_RE.search(normalized_text)) or is_neg_amount
@@ -1783,14 +1924,24 @@ def parse_card_sms(
     # Installment months
     installment_months, found_installment = _extract_installment(text_no_acc)
 
-    # Date & time
-    tx_datetime, found_dt = _extract_datetime(text_no_acc, ref_dt)
-
     # Merchant, auto-category, and tax deduction fields
     merchant, found_merchant = _extract_merchant(text_no_acc)
     category = classify_category(merchant)
     payment_method = detect_payment_method(normalized_text, card_company)
+    if (
+        used_fallback_company
+        and payment_method == "credit"
+        and fallback_payment_method in ("debit", "cash_receipt")
+        and not _EXPLICIT_CREDIT_RE.search(normalized_text)
+    ):
+        payment_method = fallback_payment_method
     tax_special_type = classify_tax_special_type(merchant, category)
+
+    # In usage-row mode, require a real merchant so summary/noise lines are rejected
+    if allow_usage_row and not found_merchant:
+        return _fail_result(
+            raw_sms, sender_clean, "가맹점 정보를 식별할 수 없습니다.", tx_datetime
+        )
 
     # If neither known issuer nor merchant nor explicit approval keyword, reject weak match
     if not known_company and not found_merchant and not found_dt:
@@ -1840,3 +1991,468 @@ def parse_card_sms(
         "confidence": confidence,
         "error": None,
     }
+
+
+def parse_card_sms(
+    text: str,
+    sender: str = "",
+    received_at: str | None = None,
+) -> dict[str, Any]:
+    """Parse a Korean card approval or cancellation SMS into structured data."""
+    return _parse_single_card_sms(text, sender=sender, received_at=received_at)
+
+
+# ---------------------------------------------------------------------------
+# Multi-SMS & Card-App Usage History Screenshot Parser
+# ---------------------------------------------------------------------------
+
+_WEB_MARKER_SPLIT_RE = re.compile(r"(?=\[(?:Web발신|국외발신|국제발신)\])")
+
+# iPhone Messages date/time dividers (standalone lines only)
+_IMESSAGE_DIVIDER_RE = re.compile(
+    r"^(?:"
+    r"(?:오늘|어제|그제)(?:\s+(?:오전|오후)\s*\d{1,2}:\d{2})?|"
+    r"(?:20\d{2}년\s*)?\d{1,2}월\s*\d{1,2}일(?:\s*\(?[월화수목금토일](?:요일)?\)?)?(?:\s+(?:오전|오후)\s*\d{1,2}:\d{2})?|"
+    r"(?:오전|오후)\s*\d{1,2}:\d{2}|"
+    r"20\d{2}[./\-]\d{1,2}[./\-]\d{1,2}(?:\s*\(?[월화수목금토일](?:요일)?\)?)?"
+    r")$"
+)
+
+_STANDALONE_DATE_HEADER_RE = re.compile(
+    r"^(?:(20\d{2})\s*[년./\-]\s*)?(\d{1,2})\s*[월./\-]\s*(\d{1,2})일?(?:\s*\(?[월화수목금토일](?:요일)?\)?)?$"
+)
+
+_USAGE_APP_CONTEXT_RE = re.compile(
+    r"(?:이용내역|승인내역|결제내역|사용내역|거래내역|카드내역|매출내역|이용\s*목록)"
+)
+
+_USAGE_SUMMARY_OR_UI_LINE_RE = re.compile(
+    r"^(?:"
+    r"(?:총|전체|월|월간|당월|이번\s*달|합계|이용\s*합계|총\s*이용금액|총\s*결제금액|결제예정금액|청구금액).*\d.*|"
+    r".*(?:이용내역|승인내역|결제내역|사용내역|거래내역|카드내역|매출내역)$|"
+    r"20\d{2}년\s*\d{1,2}월$|"
+    r"(?:전체|최신순|과거순|필터|검색|더보기|닫기|완료|취소|확인|문자\s*메시지|SMS|iMessage|LTE|5G|Wi-Fi)$|"
+    r"총\s*\d+\s*건$|"
+    r"\d{1,2}:\d{2}$|"
+    r"\d{4}-\d{4}\s*[>〉›]?$"
+    r")$",
+    re.IGNORECASE,
+)
+
+_ISSUER_HEADER_LINE_PATTERNS: list[re.Pattern[str]] = [
+    re.compile(
+        r"^(?:\[Web발신\]\s*)?(?:\[국세청\]\s*현금\s*영수증|현금\s*영수증\s*(?:승인|발행|취소)|"
+        r"신한(?:카드|체크|법인|\([0-9*]{4}\)|[0-9*]{4}|승인|취소)|"
+        r"삼성(?:카드|체크|법인|\([0-9*]{4}\)|[0-9*]{4}|승인|취소)|"
+        r"현대(?:카드|체크|법인|\([0-9*]{4}\)|[A-Za-z0-9]*\s*(?:승인|취소|결제))|"
+        r"(?:KB국민|국민|KB)(?:카드|체크|법인|\([0-9*]{4}\))|\[KB(?:국민)?\]|"
+        r"우리(?:카드|체크|BC|법인|\([0-9*]{4}\)|[0-9*]{4}|승인|취소)|"
+        r"하나(?:카드|체크|SK|법인|\([0-9*]{4}\)|[0-9*]{4}|승인|취소)|"
+        r"롯데(?:카드|체크|법인|\([0-9*]{4}\)|[0-9*]{4}|승인|취소)|"
+        r"(?:NH농협|농협|NH)(?:카드|체크|채움|법인|\([0-9*]{4}\))|\[NH(?:농협)?\]|"
+        r"(?:BC|비씨)(?:카드|체크|법인|\([0-9*]{4}\)|[0-9*]{4}|승인|취소)|"
+        r"(?:카카오뱅크|\[카카오뱅크\]|토스뱅크|\[토스뱅크\]|토스카드)|"
+        r"(?:IBK기업은행|IBK기업|IBK(?:카드|체크|\([0-9*]{4}\))|기업은행(?:카드|체크))|"
+        r"(?:씨티(?:카드|체크|은행|\([0-9*]{4}\))|CITI(?:CARD|BANK)?))",
+        re.IGNORECASE,
+    )
+]
+
+
+def _is_issuer_header_start(line: str) -> bool:
+    stripped = line.strip()
+    if not stripped:
+        return False
+    # Ignore pure card-app title lines like "신한카드 이용내역"
+    if _USAGE_APP_CONTEXT_RE.search(stripped):
+        return False
+    return any(p.search(stripped) for p in _ISSUER_HEADER_LINE_PATTERNS)
+
+
+def _line_has_tx_amount(line: str) -> bool:
+    _, cleaned = _extract_accumulated_and_strip(line)
+    amt, _, _ = _extract_amount_and_currency(cleaned)
+    return amt is not None and amt > 0
+
+
+def _detect_page_defaults(
+    normalized: str, sender: str
+) -> tuple[str | None, str | None, str]:
+    """Detect page-level default (card_company, payment_method, inferred_sender) from header lines."""
+    lines = [ln.strip() for ln in normalized.splitlines() if ln.strip()]
+    header_lines = lines[:4]
+    inferred_sender = sender
+
+    # Check if top lines contain a known card issuer phone number (e.g. "1544-7200 >")
+    if not inferred_sender:
+        for ln in header_lines[:2]:
+            digits = _normalize_sender_digits(ln)
+            if digits in SENDER_TO_CARD_COMPANY:
+                inferred_sender = digits
+                break
+
+    # Build header chunk strictly BEFORE the first transaction amount line
+    pre_tx_lines: list[str] = []
+    for ln in lines[:5]:
+        if _line_has_tx_amount(ln) and not _USAGE_APP_CONTEXT_RE.search(ln):
+            break
+        pre_tx_lines.append(ln)
+    header_text = "\n".join(pre_tx_lines)
+
+    page_company: str | None = None
+    if header_text:
+        comp, known = _detect_card_company(header_text, inferred_sender)
+        if known:
+            page_company = comp
+    elif inferred_sender:
+        comp, known = _detect_card_company("", inferred_sender)
+        if known:
+            page_company = comp
+
+    page_method: str | None = None
+    if header_text:
+        detected_m = detect_payment_method(header_text, page_company or "")
+        if detected_m in ("debit", "cash_receipt"):
+            page_method = detected_m
+    elif page_company in _DEBIT_DEFAULT_ISSUERS:
+        page_method = "debit"
+
+    return page_company, page_method, inferred_sender
+
+
+def _split_by_repeated_issuer_headers(chunk: str) -> list[str]:
+    """Split a block when multiple issuer-headed SMS messages are stuck together."""
+    lines = [ln for ln in chunk.splitlines() if ln.strip()]
+    if len(lines) <= 1:
+        return [chunk] if chunk.strip() else []
+
+    groups: list[list[str]] = []
+    current: list[str] = []
+    current_has_issuer = False
+    current_has_amount = False
+
+    for ln in lines:
+        is_hdr = _is_issuer_header_start(ln)
+        if is_hdr and current and (current_has_amount or current_has_issuer):
+            groups.append(current)
+            current = [ln]
+            current_has_issuer = True
+            current_has_amount = _line_has_tx_amount(ln)
+        else:
+            current.append(ln)
+            if is_hdr:
+                current_has_issuer = True
+            if _line_has_tx_amount(ln):
+                current_has_amount = True
+
+    if current:
+        groups.append(current)
+
+    return ["\n".join(g).strip() for g in groups if g]
+
+
+def _split_into_candidate_blocks(normalized: str) -> list[tuple[str, str | None]]:
+    """Split OCR text into (block_text, optional_date_hint) pairs."""
+    # 1. Ensure mid-line [Web발신] markers start on a new line
+    prepared = _WEB_MARKER_SPLIT_RE.sub("\n", normalized)
+
+    # 2. Split on [Web발신]/[국외발신]/[국제발신] and iMessage timestamp dividers
+    raw_chunks: list[tuple[str, str | None]] = []
+    buf: list[str] = []
+    active_date_hint: str | None = None
+    for raw_line in prepared.split("\n"):
+        line = raw_line.strip()
+        if not line:
+            # Preserve blank-line separation
+            buf.append("")
+            continue
+        if _IMESSAGE_DIVIDER_RE.match(line):
+            if any(x.strip() for x in buf):
+                raw_chunks.append(("\n".join(buf).strip(), active_date_hint))
+            buf = []
+            dm = _STANDALONE_DATE_HEADER_RE.match(line)
+            if dm:
+                yr, mo, dy = dm.group(1), dm.group(2), dm.group(3)
+                active_date_hint = f"{yr}/{mo}/{dy}" if yr else f"{mo}/{dy}"
+            else:
+                active_date_hint = None
+            continue
+        if re.match(r"^\[(?:Web발신|국외발신|국제발신)\]", line):
+            if any(x.strip() for x in buf):
+                raw_chunks.append(("\n".join(buf).strip(), active_date_hint))
+            buf = [line]
+            continue
+        buf.append(line)
+
+    if any(x.strip() for x in buf):
+        raw_chunks.append(("\n".join(buf).strip(), active_date_hint))
+
+    # 3. Split chunks on double newlines, then on repeated card issuer headers
+    blocks: list[tuple[str, str | None]] = []
+    for chunk, date_hint in raw_chunks:
+        for para in re.split(r"\n\s*\n+", chunk):
+            para = para.strip()
+            if not para:
+                continue
+            for sub in _split_by_repeated_issuer_headers(para):
+                blocks.append((sub, date_hint))
+
+    return blocks
+
+
+def _count_tx_amount_lines(block: str) -> int:
+    count = 0
+    for ln in block.splitlines():
+        s = ln.strip()
+        if not s or _USAGE_SUMMARY_OR_UI_LINE_RE.match(s):
+            continue
+        if _line_has_tx_amount(s):
+            count += 1
+    return count
+
+
+def _line_has_date_or_time(line: str) -> bool:
+    return bool(
+        _DT_FULL_RE.search(line)
+        or _DT_MD_TIME_RE.search(line)
+        or _DT_FULL_DATE_ONLY_RE.search(line)
+        or _DT_MD_ONLY_RE.search(line)
+        or re.search(r"(?<!\d)\d{1,2}:\d{2}(?!\d)", line)
+    )
+
+
+def _line_has_merchant_text(line: str) -> bool:
+    _, no_acc = _extract_accumulated_and_strip(line)
+    _, found = _extract_merchant(no_acc)
+    return found
+
+
+def _apply_date_hint(text: str, date_hint: str | None) -> str:
+    if not date_hint:
+        return text
+    if (
+        _DT_FULL_RE.search(text)
+        or _DT_MD_TIME_RE.search(text)
+        or _DT_FULL_DATE_ONLY_RE.search(text)
+        or _DT_MD_ONLY_RE.search(text)
+    ):
+        return text
+    if re.search(r"(?<!\d)\d{1,2}:\d{2}(?!\d)", text):
+        return re.sub(
+            r"(?<!\d)(\d{1,2}:\d{2}(?::\d{2})?)(?!\d)",
+            f"{date_hint} \\1",
+            text,
+            count=1,
+        )
+    return f"{date_hint} {text}"
+
+
+def _parse_usage_list_block(
+    block: str,
+    *,
+    default_card_company: str | None,
+    default_payment_method: str | None,
+    sender: str,
+    received_at: str | None,
+    has_page_card_context: bool,
+    initial_date_str: str | None = None,
+) -> list[dict[str, Any]]:
+    """Extract multiple usage rows (1-line or 2-line pairs) from a card-app history screenshot."""
+    raw_lines = [ln.strip() for ln in block.splitlines() if ln.strip()]
+    results: list[dict[str, Any]] = []
+    current_date_str: str | None = initial_date_str
+
+    i = 0
+    n = len(raw_lines)
+    while i < n:
+        ln = raw_lines[i]
+
+        # Track standalone date section headers like "12월 30일" or "2026.12.30"
+        dm = _STANDALONE_DATE_HEADER_RE.match(ln)
+        if dm and not _line_has_tx_amount(ln):
+            yr, mo, dy = dm.group(1), dm.group(2), dm.group(3)
+            current_date_str = f"{yr}/{mo}/{dy}" if yr else f"{mo}/{dy}"
+            i += 1
+            continue
+
+        # Skip app headers, summary totals, and chrome UI strings
+        if _USAGE_SUMMARY_OR_UI_LINE_RE.match(ln):
+            i += 1
+            continue
+
+        has_amt = _line_has_tx_amount(ln)
+        has_merch = _line_has_merchant_text(ln)
+
+        row_parts: list[str] = []
+
+        if has_amt and has_merch:
+            # Single-line row: "12/30 스타벅스 강남점 6,500원" or "스타벅스 강남점 6,500원"
+            row_parts.append(ln)
+            i += 1
+            # Attach trailing metadata-only line (e.g. "12/30 14:20 일시불") if current line lacks date
+            if (
+                i < n
+                and not _line_has_date_or_time(ln)
+                and not _line_has_tx_amount(raw_lines[i])
+                and _line_has_date_or_time(raw_lines[i])
+                and not _line_has_merchant_text(raw_lines[i])
+            ):
+                row_parts.append(raw_lines[i])
+                i += 1
+        elif not has_amt and has_merch and i + 1 < n and _line_has_tx_amount(raw_lines[i + 1]):
+            # 2-line pair: "스타벅스 강남점\n12/30 14:20 6,500원"
+            next_ln = raw_lines[i + 1]
+            if not _USAGE_SUMMARY_OR_UI_LINE_RE.match(next_ln) and not _line_has_merchant_text(next_ln):
+                row_parts.extend([ln, next_ln])
+                i += 2
+                # Optional 3rd metadata line (installment/cancel status)
+                if (
+                    i < n
+                    and not _line_has_tx_amount(raw_lines[i])
+                    and not _line_has_merchant_text(raw_lines[i])
+                    and (_INSTALLMENT_RE.search(raw_lines[i]) or _CANCEL_RE.search(raw_lines[i]))
+                ):
+                    row_parts.append(raw_lines[i])
+                    i += 1
+            else:
+                i += 1
+                continue
+        elif not has_amt and _line_has_date_or_time(ln) and i + 1 < n and _line_has_tx_amount(raw_lines[i + 1]):
+            # 2-line pair: "12/30 14:20\n스타벅스 강남점 6,500원"
+            row_parts.extend([ln, raw_lines[i + 1]])
+            i += 2
+        else:
+            i += 1
+            continue
+
+        row_text = _apply_date_hint("\n".join(row_parts), current_date_str)
+
+        # Guard: if no page-level card context, require date/time on the row so random lists aren't parsed
+        if not has_page_card_context and not _line_has_date_or_time(row_text):
+            continue
+
+        parsed = _parse_single_card_sms(
+            row_text,
+            sender=sender,
+            received_at=received_at,
+            fallback_card_company=default_card_company or "기타카드",
+            fallback_payment_method=default_payment_method,
+            allow_usage_row=True,
+        )
+        if parsed["parsed"]:
+            results.append(parsed)
+
+    return results
+
+
+def parse_multi_card_sms(
+    text: str,
+    sender: str = "",
+    received_at: str | None = None,
+) -> list[dict[str, Any]]:
+    """Extract 1 or multiple valid card transactions from OCR/multi-SMS text."""
+    if not isinstance(text, str) or not text.strip():
+        return []
+
+    normalized = normalize_ocr_text(text)
+    if not normalized:
+        return []
+
+    page_company, page_method, inferred_sender = _detect_page_defaults(normalized, sender)
+    has_page_card_context = bool(
+        page_company
+        or _USAGE_APP_CONTEXT_RE.search(normalized)
+        or _CARD_TX_SIGNAL_RE.search(normalized)
+    )
+
+    blocks = _split_into_candidate_blocks(normalized)
+    collected: list[dict[str, Any]] = []
+
+    for block, date_hint in blocks:
+        if not block.strip():
+            continue
+
+        tx_amount_lines = _count_tx_amount_lines(block)
+        has_web_tag = bool(re.search(r"\[(?:Web발신|국외발신|국제발신)\]", block))
+
+        # Multi-row card-app usage history block
+        if tx_amount_lines >= 2 and not has_web_tag:
+            row_items = _parse_usage_list_block(
+                block,
+                default_card_company=page_company,
+                default_payment_method=page_method,
+                sender=inferred_sender,
+                received_at=received_at,
+                has_page_card_context=has_page_card_context,
+                initial_date_str=date_hint,
+            )
+            if row_items:
+                collected.extend(row_items)
+                continue
+
+        # Standard single SMS block parse (with page-level fallback only if block lacks issuer)
+        block_with_date = _apply_date_hint(block, date_hint)
+        res = _parse_single_card_sms(
+            block_with_date,
+            sender=inferred_sender,
+            received_at=received_at,
+            fallback_card_company=page_company,
+            fallback_payment_method=page_method,
+            allow_usage_row=False,
+        )
+        if res["parsed"]:
+            collected.append(res)
+            continue
+
+        # Fallback: single card-app usage row (e.g. separated from header by blank line or date divider)
+        if tx_amount_lines >= 1:
+            row_items = _parse_usage_list_block(
+                block,
+                default_card_company=page_company,
+                default_payment_method=page_method,
+                sender=inferred_sender,
+                received_at=received_at,
+                has_page_card_context=has_page_card_context,
+                initial_date_str=date_hint,
+            )
+            collected.extend(row_items)
+
+    # Final fallback: try parsing the whole normalized blob directly as 1 SMS
+    # (or as a whole usage-history list if splitting fragmented 2-line pairs)
+    if not collected:
+        direct = _parse_single_card_sms(
+            normalized,
+            sender=inferred_sender,
+            received_at=received_at,
+            fallback_card_company=page_company,
+            fallback_payment_method=page_method,
+            allow_usage_row=False,
+        )
+        if direct["parsed"]:
+            collected.append(direct)
+        else:
+            collected.extend(
+                _parse_usage_list_block(
+                    normalized,
+                    default_card_company=page_company,
+                    default_payment_method=page_method,
+                    sender=inferred_sender,
+                    received_at=received_at,
+                    has_page_card_context=has_page_card_context,
+                )
+            )
+
+    # Deduplicate by dedup_hash while preserving original order
+    seen_hashes: set[str] = set()
+    unique_items: list[dict[str, Any]] = []
+    for item in collected:
+        if not item.get("parsed"):
+            continue
+        dh = item.get("dedup_hash", "")
+        if dh and dh in seen_hashes:
+            continue
+        if dh:
+            seen_hashes.add(dh)
+        unique_items.append(item)
+
+    return unique_items
