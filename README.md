@@ -24,7 +24,10 @@ Mac이 꺼져 있어도 아이폰 5G/LTE에서 24시간 안전하게 접속하�
    - 아이폰 **Safari**에서 `https://<앱이름>.onrender.com` 접속 → **공유(□↑) → 홈 화면에 추가**
    - 앱의 **[연동]** 탭에서 자동 감지된 `https://<앱이름>.onrender.com/api/sms` 주소와 `X-API-Key` 토큰을 복사해 iOS 단축어에 붙여넣으면 완료!
 
-> 무료 플랜(`plan: free`)으로 테스트하려면 `render.yaml`에서 `plan: free`로 변경하고 `disk:` 블록을 제거하세요. (무료 플랜은 15분 미사용 시 절전 및 재배포 시 로컬 DB가 초기화됩니다.)
+> **무료 플랜($0)으로 영구 저장 + 무중단 운영하기 (Neon / Supabase + Keep-Alive)**:
+> 1. [Neon](https://neon.tech) 또는 [Supabase](https://supabase.com)에서 무료 PostgreSQL 데이터베이스를 생성하고 연결 문자열(`postgresql://...`)을 복사합니다.
+> 2. Render 서비스 → **Environment**에 `DATABASE_URL` 환경변수로 붙여넣고 저장하면 거래 내역, PIN 설정, 연말정산 세법 정책 수정사항이 모두 PostgreSQL에 영구 보관됩니다 (`postgres://` 자동 변환 및 원격 `sslmode=require` 자동 적용).
+> 3. 포함된 `.github/workflows/keep-alive.yml`이 10분마다 `/api/health`를 호출해 Render 무료 인스턴스가 절전되지 않도록 유지합니다. (기본 URL이 다른 경우 GitHub 저장소 **Settings → Secrets and variables → Actions → Variables**에 `APP_HEALTH_URL`을 등록하세요.)
 
 ---
 

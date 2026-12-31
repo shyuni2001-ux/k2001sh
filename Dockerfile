@@ -18,7 +18,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         && mv /tmp/kor.traineddata /usr/share/tesseract-ocr/5/tessdata/kor.traineddata \
         || rm -f /tmp/kor.traineddata || true) \
     && rm -rf /var/lib/apt/lists/* \
-    && pip install --no-cache-dir pillow
+    && pip install --no-cache-dir pillow "psycopg[binary]"
 
 WORKDIR /app
 

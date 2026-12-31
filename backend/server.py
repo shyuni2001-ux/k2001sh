@@ -338,7 +338,8 @@ class LedgerHTTPServer(ThreadingHTTPServer):
         self.static_dir = Path(static_dir).resolve()
         self.broker = SSEBroker()
         self.policy_store = TaxPolicyStore(
-            policy_path if policy_path is not None else (db.db_path.parent / "tax_policies.json")
+            policy_path if policy_path is not None else (db.db_path.parent / "tax_policies.json"),
+            db=db,
         )
         self.tax_policies = self.policy_store
         self.login_limiter = LoginRateLimiter()
@@ -925,6 +926,9 @@ class LedgerRequestHandler(BaseHTTPRequestHandler):
         uptime_sec = int(max(0.0, time.monotonic() - started_at)) if started_at is not None else 0
         lan_ip = self._get_server_lan_ip()
         port = self.server.server_address[1]
+        _, is_cloud = self._get_public_base_url()
+        storage_backend = getattr(self.server.db, "storage_backend", "sqlite")
+        persistent_db = storage_backend == "postgresql" or not is_cloud
         self._send_json(
             HTTPStatus.OK,
             {
@@ -934,6 +938,8 @@ class LedgerRequestHandler(BaseHTTPRequestHandler):
                 "lan_ip": lan_ip,
                 "port": port,
                 "pid": os.getpid(),
+                "storage_backend": storage_backend,
+                "persistent_db": persistent_db,
                 "timestamp": dt.datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
             },
         )
@@ -1048,6 +1054,8 @@ class LedgerRequestHandler(BaseHTTPRequestHandler):
         base_url, is_cloud = self._get_public_base_url()
         webhook_url_local = f"{base_url}/api/sms"
         ocr_caps = get_ocr_capabilities(self.server.db.db_path.parent)
+        storage_backend = getattr(self.server.db, "storage_backend", "sqlite")
+        persistent_db = storage_backend == "postgresql" or not is_cloud
         self._send_json(
             HTTPStatus.OK,
             {
@@ -1056,6 +1064,8 @@ class LedgerRequestHandler(BaseHTTPRequestHandler):
                 "available_years": stats["available_years"],
                 "public_base_url": base_url,
                 "is_cloud": is_cloud,
+                "storage_backend": storage_backend,
+                "persistent_db": persistent_db,
                 "webhook_url_local": webhook_url_local,
                 "webhook_token": settings["webhook_token"],
                 "require_token": settings["require_token"],
@@ -2259,7 +2269,8 @@ def create_server(
     static_dir: Path | str = DEFAULT_STATIC_DIR,
     auto_seed: bool = True,
     quiet: bool = False,
+    database_url: str | None = None,
 ) -> LedgerHTTPServer:
     """Create and configure a LedgerHTTPServer instance."""
-    db = Database(db_path=db_path, auto_seed=auto_seed)
+    db = Database(db_path=db_path, auto_seed=auto_seed, database_url=database_url)
     return LedgerHTTPServer((host, port), db=db, static_dir=static_dir, quiet=quiet)

@@ -478,6 +478,29 @@
     }
   }
 
+  function renderDbStorageUI(meta) {
+    const badge = $("db-storage-badge");
+    const desc = $("db-storage-desc");
+    if (!badge || !desc) return;
+    const m = meta || state.meta || {};
+    const backend = String(m.storage_backend || "sqlite").toLowerCase();
+    const isCloud = m.is_cloud !== undefined ? Boolean(m.is_cloud) : Boolean(state.auth.isCloud);
+
+    if (backend === "postgresql") {
+      badge.textContent = "영구 클라우드 DB 연결됨 (PostgreSQL)";
+      badge.className = "db-storage-badge permanent";
+      desc.textContent = "서버가 재시작되어도 카드 내역·PIN·세법 정책이 영구 보관됩니다.";
+    } else if (isCloud) {
+      badge.textContent = "임시 파일 DB (재시작 시 초기화 주의)";
+      badge.className = "db-storage-badge ephemeral";
+      desc.textContent = "Render 환경변수에 무료 PostgreSQL DATABASE_URL을 연결하면 데이터가 영구 보관됩니다.";
+    } else {
+      badge.textContent = "로컬 SQLite DB (Mac 영구 저장)";
+      badge.className = "db-storage-badge local";
+      desc.textContent = "Mac 내부 data/ledger.db에 영구 저장됩니다.";
+    }
+  }
+
   function renderPinSecurityUI() {
     const enabled = Boolean(state.auth.pinEnabled);
     const isCloud = Boolean(state.auth.isCloud);
@@ -694,7 +717,10 @@
         card_companies: metaRes.data.card_companies,
         sample_sms: metaRes.data.sample_sms,
         webhook_url_local: metaRes.data.webhook_url_local,
-        demo_mode: metaRes.data.demo_mode
+        demo_mode: metaRes.data.demo_mode,
+        storage_backend: metaRes.data.storage_backend,
+        persistent_db: metaRes.data.persistent_db,
+        is_cloud: metaRes.data.is_cloud
       };
     }
     if (Object.keys(patch).length > 0) {
@@ -774,7 +800,10 @@
             card_companies: res.data.card_companies,
             sample_sms: res.data.sample_sms,
             webhook_url_local: res.data.webhook_url_local,
-            demo_mode: res.data.demo_mode
+            demo_mode: res.data.demo_mode,
+            storage_backend: res.data.storage_backend,
+            persistent_db: res.data.persistent_db,
+            is_cloud: res.data.is_cloud
           },
           settings: {
             webhook_token: res.data.webhook_token,
@@ -914,6 +943,7 @@
     if (document.activeElement !== $("setting-budget")) {
       $("setting-budget").value = m.monthly_budget ?? 2000000;
     }
+    renderDbStorageUI(m);
     renderPinSecurityUI();
 
     const demoCount = Number(m.demo_count || 0);

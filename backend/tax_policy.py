@@ -373,11 +373,15 @@ def _apply_policy_patch(
 
 
 class TaxPolicyStore:
-    """Thread-safe JSON-backed policy store with automatic mtime hot-reload."""
+    """Thread-safe DB + JSON-backed policy store with automatic mtime hot-reload."""
 
-    def __init__(self, policy_path: str | Path = "data/tax_policies.json") -> None:
+    def __init__(self, policy_path: str | Path = "data/tax_policies.json", db: Any | None = None) -> None:
         self.policy_path = Path(policy_path)
-        self.policy_path.parent.mkdir(parents=True, exist_ok=True)
+        self.db = db
+        try:
+            self.policy_path.parent.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            pass
         self._lock = threading.RLock()
         self._policies: dict[int, dict[str, Any]] = {}
         self._file_sig: tuple[int, int] | None = None
@@ -390,48 +394,17 @@ class TaxPolicyStore:
         except OSError:
             return None
 
-    def _ensure_initialized(self) -> None:
-        with self._lock:
-            if not self.policy_path.exists():
-                self._policies = copy.deepcopy(BUILTIN_PRESETS)
-                self._save_locked()
-            else:
-                self._load_locked()
-
-    def _save_locked(self) -> None:
-        payload = {
-            "schema_version": 1,
-            "updated_at": dt.datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
-            "policies": {str(y): self._policies[y] for y in sorted(self._policies)},
-        }
-        tmp_path = self.policy_path.with_suffix(".json.tmp")
-        tmp_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-        os.replace(tmp_path, self.policy_path)
-        self._file_sig = self._get_file_sig()
-
-    def _load_locked(self) -> None:
-        merged = copy.deepcopy(BUILTIN_PRESETS)
-        try:
-            raw = json.loads(self.policy_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            self._policies = merged
-            self._file_sig = self._get_file_sig()
-            return
-
-        source_map: dict[str, Any] = {}
-        if isinstance(raw, dict):
-            if isinstance(raw.get("policies"), dict):
-                source_map = raw["policies"]
-            else:
-                source_map = raw
-
+    @staticmethod
+    def _merge_policy_map(
+        target: dict[int, dict[str, Any]],
+        source_map: dict[Any, Any],
+    ) -> None:
         for year_key, pol in source_map.items():
             if not str(year_key).isdigit() or not isinstance(pol, dict):
                 continue
             y = int(year_key)
-            base = copy.deepcopy(BUILTIN_PRESETS.get(y) or BUILTIN_PRESETS[2026])
+            base = copy.deepcopy(target.get(y) or BUILTIN_PRESETS.get(y) or BUILTIN_PRESETS[2026])
             base["year"] = y
-            # Merge valid fields without bumping version on disk load.
             if "min_spend_ratio" in pol:
                 try:
                     base["min_spend_ratio"] = _validate_ratio(pol["min_spend_ratio"], "min_spend_ratio")
@@ -485,7 +458,67 @@ class TaxPolicyStore:
                     base[meta_key] = str(pol[meta_key])
             if isinstance(pol.get("changelog"), list):
                 base["changelog"] = pol["changelog"][:20]
-            merged[y] = base
+            target[y] = base
+
+    def _overlay_db_overrides_locked(self, target: dict[int, dict[str, Any]]) -> None:
+        if self.db is None:
+            return
+        fn = getattr(self.db, "get_all_tax_policy_overrides", None)
+        if not callable(fn):
+            return
+        try:
+            overrides = fn()
+            if isinstance(overrides, dict) and overrides:
+                self._merge_policy_map(target, overrides)
+        except Exception:
+            pass
+
+    def _ensure_initialized(self) -> None:
+        with self._lock:
+            if not self.policy_path.exists():
+                merged = copy.deepcopy(BUILTIN_PRESETS)
+                self._overlay_db_overrides_locked(merged)
+                self._policies = merged
+                self._save_locked()
+            else:
+                self._load_locked(apply_db_overrides=True)
+
+    def _save_locked(self) -> None:
+        payload = {
+            "schema_version": 1,
+            "updated_at": dt.datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
+            "policies": {str(y): self._policies[y] for y in sorted(self._policies)},
+        }
+        try:
+            self.policy_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp_path = self.policy_path.with_suffix(".json.tmp")
+            tmp_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+            os.replace(tmp_path, self.policy_path)
+            self._file_sig = self._get_file_sig()
+        except OSError:
+            self._file_sig = None
+
+    def _load_locked(self, apply_db_overrides: bool = False) -> None:
+        merged = copy.deepcopy(BUILTIN_PRESETS)
+        try:
+            raw = json.loads(self.policy_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            if apply_db_overrides:
+                self._overlay_db_overrides_locked(merged)
+            self._policies = merged
+            self._file_sig = self._get_file_sig()
+            return
+
+        source_map: dict[str, Any] = {}
+        if isinstance(raw, dict):
+            if isinstance(raw.get("policies"), dict):
+                source_map = raw["policies"]
+            else:
+                source_map = raw
+
+        self._merge_policy_map(merged, source_map)
+        if apply_db_overrides:
+            self._overlay_db_overrides_locked(merged)
 
         self._policies = merged
         self._file_sig = self._get_file_sig()
@@ -493,11 +526,13 @@ class TaxPolicyStore:
     def _reload_if_changed_locked(self) -> None:
         current_sig = self._get_file_sig()
         if current_sig is None:
-            self._policies = copy.deepcopy(BUILTIN_PRESETS)
+            merged = copy.deepcopy(BUILTIN_PRESETS)
+            self._overlay_db_overrides_locked(merged)
+            self._policies = merged
             self._save_locked()
             return
         if current_sig != self._file_sig:
-            self._load_locked()
+            self._load_locked(apply_db_overrides=False)
 
     def get_policy(self, year: int) -> dict[str, Any]:
         y = int(year)
@@ -532,6 +567,8 @@ class TaxPolicyStore:
                 base["year"] = y
             updated, _ = _apply_policy_patch(base, patch_dict, year=y)
             self._policies[y] = updated
+            if self.db is not None and callable(getattr(self.db, "save_tax_policy_override", None)):
+                self.db.save_tax_policy_override(y, updated)
             self._save_locked()
             return copy.deepcopy(updated)
 
@@ -544,6 +581,8 @@ class TaxPolicyStore:
             now_iso = dt.datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
             preset["updated_at"] = now_iso
             self._policies[y] = preset
+            if self.db is not None and callable(getattr(self.db, "delete_tax_policy_override", None)):
+                self.db.delete_tax_policy_override(y)
             self._save_locked()
             return copy.deepcopy(preset)
 
@@ -623,6 +662,9 @@ class TaxPolicyStore:
                 updated_years.append(y)
 
             self._policies = staged
+            if self.db is not None and callable(getattr(self.db, "save_tax_policy_override", None)):
+                for y in updated_years:
+                    self.db.save_tax_policy_override(y, self._policies[y])
             self._save_locked()
             return {
                 "updated_years": updated_years,

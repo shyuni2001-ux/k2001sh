@@ -58,18 +58,25 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     db_path = Path(args.db)
+    database_url = (os.environ.get("DATABASE_URL") or "").strip() or None
     server = create_server(
         host=args.host,
         port=args.port,
         db_path=db_path,
         auto_seed=not args.no_seed,
         quiet=args.quiet,
+        database_url=database_url,
     )
 
     actual_port = server.server_address[1]
     lan_ip = server.get_current_lan_ip()
     settings = server.db.get_settings()
     stats = server.db.get_meta_stats()
+    db_desc = (
+        f"PostgreSQL 영구 DB (총 {stats['total_count']}건)"
+        if server.db.storage_backend == "postgresql"
+        else f"{db_path.resolve()} (SQLite, 총 {stats['total_count']}건)"
+    )
 
     banner = f"""
 ============================================================
@@ -79,7 +86,7 @@ def main(argv: list[str] | None = None) -> int:
   • 아이폰 접속 (Wi-Fi)  : http://{lan_ip}:{actual_port}
   • 단축어 웹훅 URL      : http://{lan_ip}:{actual_port}/api/sms
   • 보안 토큰 (X-API-Key): {settings['webhook_token']} (인증 {'ON' if settings['require_token'] else 'OFF'})
-  • 데이터베이스         : {db_path.resolve()} (총 {stats['total_count']}건)
+  • 데이터베이스         : {db_desc}
   • 프로세스 PID         : {os.getpid()}
 ------------------------------------------------------------
   💡 아이폰 Safari에서 위 Wi-Fi 주소로 접속 후
