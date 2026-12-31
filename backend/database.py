@@ -341,7 +341,15 @@ class Database:
                 if self._pg_conn is None or getattr(self._pg_conn, "closed", False):
                     self._pg_conn = self._connect_postgres()
                 try:
-                    return fn(self._pg_conn)
+                    result = fn(self._pg_conn)
+                    # Always close any open read/write transaction so connections are NEVER left
+                    # 'idle in transaction' holding locks across zero-downtime deploys!
+                    try:
+                        if self._pg_conn is not None and not getattr(self._pg_conn, "closed", False):
+                            self._pg_conn.commit()
+                    except AttributeError:
+                        pass
+                    return result
                 except Exception as exc:
                     if attempt == 0 and _is_pg_connection_error(exc):
                         self._close_pg_conn_locked()
@@ -360,6 +368,7 @@ class Database:
 
     def _init_db(self, auto_seed: bool) -> None:
         def _setup(conn: Any) -> bool:
+            schema_ready = False
             if self.storage_backend == "sqlite":
                 existing = conn.execute(
                     "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('transactions', 'settings')"
@@ -367,101 +376,161 @@ class Database:
                 is_brand_new = existing is None
                 id_col = "INTEGER PRIMARY KEY AUTOINCREMENT"
             else:
+                # Lightweight lock-free probe: if all tables & migrated columns already exist,
+                # skip ALL DDL so Render zero-downtime deploys acquire zero DDL locks!
+                has_settings = False
+                has_transactions = False
+                has_tax_cols = False
+                has_tax_policies = False
+
                 try:
                     conn.execute("SELECT 1 FROM settings LIMIT 1").fetchone()
-                    is_brand_new = False
+                    has_settings = True
                 except Exception:
                     conn.rollback()
+
+                try:
+                    conn.execute("SELECT 1 FROM transactions LIMIT 1").fetchone()
+                    has_transactions = True
+                except Exception:
+                    conn.rollback()
+
+                if has_transactions:
                     try:
-                        conn.execute("SELECT 1 FROM transactions LIMIT 1").fetchone()
-                        is_brand_new = False
+                        conn.execute("SELECT payment_method, tax_special_type FROM transactions LIMIT 1").fetchone()
+                        has_tax_cols = True
                     except Exception:
                         conn.rollback()
-                        is_brand_new = True
+
+                try:
+                    conn.execute("SELECT 1 FROM tax_policies LIMIT 1").fetchone()
+                    has_tax_policies = True
+                except Exception:
+                    conn.rollback()
+
+                is_brand_new = not (has_settings or has_transactions)
+                schema_ready = has_settings and has_transactions and has_tax_cols and has_tax_policies
                 id_col = "SERIAL PRIMARY KEY"
 
-            conn.execute(
-                f"""
-                CREATE TABLE IF NOT EXISTS transactions (
-                    id {id_col},
-                    card_company TEXT NOT NULL,
-                    card_last4 TEXT,
-                    amount INTEGER NOT NULL,
-                    raw_amount INTEGER NOT NULL,
-                    currency TEXT DEFAULT 'KRW',
-                    merchant TEXT NOT NULL,
-                    category TEXT NOT NULL,
-                    tx_type TEXT NOT NULL,
-                    installment_months INTEGER DEFAULT 0,
-                    accumulated_amount INTEGER,
-                    tx_datetime TEXT NOT NULL,
-                    memo TEXT DEFAULT '',
-                    raw_sms TEXT DEFAULT '',
-                    sender TEXT DEFAULT '',
-                    dedup_hash TEXT UNIQUE,
-                    is_demo INTEGER DEFAULT 0,
-                    created_at TEXT NOT NULL,
-                    payment_method TEXT NOT NULL DEFAULT 'credit',
-                    tax_special_type TEXT NOT NULL DEFAULT 'none'
-                )
-                """
-            )
-            conn.execute(
-                "CREATE INDEX IF NOT EXISTS idx_tx_datetime ON transactions(tx_datetime DESC, id DESC)"
-            )
-            conn.execute("CREATE INDEX IF NOT EXISTS idx_tx_card ON transactions(card_company)")
-            conn.execute("CREATE INDEX IF NOT EXISTS idx_tx_category ON transactions(category)")
-            conn.execute("CREATE INDEX IF NOT EXISTS idx_tx_is_demo ON transactions(is_demo)")
-
-            conn.execute(
-                """
-                CREATE TABLE IF NOT EXISTS settings (
-                    key TEXT PRIMARY KEY,
-                    value TEXT NOT NULL
-                )
-                """
-            )
-            conn.execute(
-                """
-                CREATE TABLE IF NOT EXISTS tax_policies (
-                    year INTEGER PRIMARY KEY,
-                    payload TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                )
-                """
-            )
-
-            # Non-destructive migration for existing databases
             migrated_tax_cols = False
-            if self.storage_backend == "sqlite":
-                col_rows = conn.execute("PRAGMA table_info(transactions)").fetchall()
-                existing_cols = {_row_get(r, "name") for r in col_rows}
-                if "payment_method" not in existing_cols:
-                    conn.execute(
-                        "ALTER TABLE transactions ADD COLUMN payment_method TEXT NOT NULL DEFAULT 'credit'"
-                    )
-                    migrated_tax_cols = True
-                if "tax_special_type" not in existing_cols:
-                    conn.execute(
-                        "ALTER TABLE transactions ADD COLUMN tax_special_type TEXT NOT NULL DEFAULT 'none'"
-                    )
-                    migrated_tax_cols = True
-            else:
-                for col_sql in (
-                    "ALTER TABLE transactions ADD COLUMN IF NOT EXISTS payment_method TEXT NOT NULL DEFAULT 'credit'",
-                    "ALTER TABLE transactions ADD COLUMN IF NOT EXISTS tax_special_type TEXT NOT NULL DEFAULT 'none'",
-                ):
+            if not schema_ready:
+                if self.storage_backend == "postgresql":
+                    # Bound any DDL lock wait so startup can never hang indefinitely
                     try:
-                        conn.execute(col_sql)
+                        conn.execute("SET LOCAL lock_timeout = '5s'")
                     except Exception:
                         conn.rollback()
 
-            conn.execute(
-                "CREATE INDEX IF NOT EXISTS idx_tx_payment_method ON transactions(payment_method)"
-            )
+                conn.execute(
+                    f"""
+                    CREATE TABLE IF NOT EXISTS transactions (
+                        id {id_col},
+                        card_company TEXT NOT NULL,
+                        card_last4 TEXT,
+                        amount INTEGER NOT NULL,
+                        raw_amount INTEGER NOT NULL,
+                        currency TEXT DEFAULT 'KRW',
+                        merchant TEXT NOT NULL,
+                        category TEXT NOT NULL,
+                        tx_type TEXT NOT NULL,
+                        installment_months INTEGER DEFAULT 0,
+                        accumulated_amount INTEGER,
+                        tx_datetime TEXT NOT NULL,
+                        memo TEXT DEFAULT '',
+                        raw_sms TEXT DEFAULT '',
+                        sender TEXT DEFAULT '',
+                        dedup_hash TEXT UNIQUE,
+                        is_demo INTEGER DEFAULT 0,
+                        created_at TEXT NOT NULL,
+                        payment_method TEXT NOT NULL DEFAULT 'credit',
+                        tax_special_type TEXT NOT NULL DEFAULT 'none'
+                    )
+                    """
+                )
+                conn.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_tx_datetime ON transactions(tx_datetime DESC, id DESC)"
+                )
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_tx_card ON transactions(card_company)")
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_tx_category ON transactions(category)")
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_tx_is_demo ON transactions(is_demo)")
+
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS settings (
+                        key TEXT PRIMARY KEY,
+                        value TEXT NOT NULL
+                    )
+                    """
+                )
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS tax_policies (
+                        year INTEGER PRIMARY KEY,
+                        payload TEXT NOT NULL,
+                        updated_at TEXT NOT NULL
+                    )
+                    """
+                )
+
+                # Non-destructive migration ONLY when columns are genuinely missing
+                if self.storage_backend == "sqlite":
+                    col_rows = conn.execute("PRAGMA table_info(transactions)").fetchall()
+                    existing_cols = {_row_get(r, "name") for r in col_rows}
+                    if "payment_method" not in existing_cols:
+                        conn.execute(
+                            "ALTER TABLE transactions ADD COLUMN payment_method TEXT NOT NULL DEFAULT 'credit'"
+                        )
+                        migrated_tax_cols = True
+                    if "tax_special_type" not in existing_cols:
+                        conn.execute(
+                            "ALTER TABLE transactions ADD COLUMN tax_special_type TEXT NOT NULL DEFAULT 'none'"
+                        )
+                        migrated_tax_cols = True
+                else:
+                    pg_existing_cols: set[str] | None = None
+                    try:
+                        col_rows = conn.execute(
+                            "SELECT column_name FROM information_schema.columns "
+                            "WHERE table_schema = 'public' AND table_name = 'transactions'"
+                        ).fetchall()
+                        if col_rows:
+                            pg_existing_cols = {str(_row_get(r, "column_name") or "") for r in col_rows}
+                    except Exception:
+                        conn.rollback()
+
+                    if pg_existing_cols is not None:
+                        if "payment_method" not in pg_existing_cols:
+                            conn.execute(
+                                "ALTER TABLE transactions ADD COLUMN IF NOT EXISTS payment_method TEXT NOT NULL DEFAULT 'credit'"
+                            )
+                            migrated_tax_cols = True
+                        if "tax_special_type" not in pg_existing_cols:
+                            conn.execute(
+                                "ALTER TABLE transactions ADD COLUMN IF NOT EXISTS tax_special_type TEXT NOT NULL DEFAULT 'none'"
+                            )
+                            migrated_tax_cols = True
+                    else:
+                        # Fallback for minimal mock adapters without information_schema
+                        try:
+                            conn.execute("SELECT payment_method, tax_special_type FROM transactions LIMIT 1").fetchone()
+                        except Exception:
+                            conn.rollback()
+                            for col_sql in (
+                                "ALTER TABLE transactions ADD COLUMN IF NOT EXISTS payment_method TEXT NOT NULL DEFAULT 'credit'",
+                                "ALTER TABLE transactions ADD COLUMN IF NOT EXISTS tax_special_type TEXT NOT NULL DEFAULT 'none'",
+                            ):
+                                try:
+                                    conn.execute(col_sql)
+                                    migrated_tax_cols = True
+                                except Exception:
+                                    conn.rollback()
+
+                conn.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_tx_payment_method ON transactions(payment_method)"
+                )
 
             # Backfill existing demo rows if migrated or all demo rows still have default credit/none
-            if not is_brand_new:
+            if not is_brand_new and (migrated_tax_cols or not schema_ready):
                 demo_stats = conn.execute(
                     "SELECT COUNT(*) AS cnt, "
                     "SUM(CASE WHEN payment_method != 'credit' OR tax_special_type != 'none' THEN 1 ELSE 0 END) AS enriched "
@@ -510,9 +579,17 @@ class Database:
                 "session_secret": secrets.token_hex(32),
                 "gemini_api_key": "",
             }
-            ins_sql = self._sql("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO NOTHING")
-            for key, value in defaults.items():
-                conn.execute(ins_sql, (key, value))
+
+            existing_keys: set[str] = set()
+            if not is_brand_new:
+                key_rows = conn.execute("SELECT key FROM settings").fetchall()
+                existing_keys = {str(_row_get(r, "key") or "") for r in key_rows}
+
+            missing_defaults = [(k, v) for k, v in defaults.items() if k not in existing_keys]
+            if missing_defaults:
+                ins_sql = self._sql("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO NOTHING")
+                for key, value in missing_defaults:
+                    conn.execute(ins_sql, (key, value))
             conn.commit()
             return is_brand_new
 
