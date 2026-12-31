@@ -682,6 +682,7 @@ _CATEGORY_RULES: list[tuple[str, tuple[str, ...]]] = [
             "db손해보험",
             "메리츠화재",
             "교원라이프",
+            "대명스테이션",
         ),
     ),
     (
@@ -698,6 +699,7 @@ _CATEGORY_RULES: list[tuple[str, tuple[str, ...]]] = [
             "노브랜드버거",
             "주식회사이학",
             "이학갈비",
+            "세교푸드시스템",
         ),
     ),
     (
@@ -739,6 +741,8 @@ _CATEGORY_RULES: list[tuple[str, tuple[str, ...]]] = [
             "예스24",
             "yes24",
             "인터파크티켓",
+            "조원관광진흥",
+            "한국민속촌",
         ),
     ),
     (
@@ -827,6 +831,10 @@ _CATEGORY_RULES: list[tuple[str, tuple[str, ...]]] = [
             "건강한 펫",
             "펫월드",
             "펫글로비즈",
+            "쇼핑엔티",
+            "니즈더펫",
+            "주식회사 오앤권",
+            "오앤권",
         ),
     ),
     # 2. General category rules
@@ -1026,6 +1034,8 @@ _CATEGORY_RULES: list[tuple[str, tuple[str, ...]]] = [
         (
             "스타벅스",
             "starbucks",
+            "에스씨케이 컴퍼니",
+            "에스씨케이컴퍼니",
             "투썸",
             "메가커피",
             "메가mgc",

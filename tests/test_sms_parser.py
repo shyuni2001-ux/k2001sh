@@ -1584,6 +1584,49 @@ class TestConsensusCategoryClassification(unittest.TestCase):
         ):
             self.assertEqual(classify_category(merchant), expected, merchant)
 
+    def test_75_2022_consensus_reclassified_and_kept_other_merchants(self) -> None:
+        reclassified_2022 = [
+            ("(주)대명스테이션", "보험/금융"),
+            ("㈜대명스테이션", "보험/금융"),
+            ("조원관광진흥(주)", "문화/여가"),
+            ("한국민속촌", "문화/여가"),
+            ("쇼핑엔티(홈쇼핑)_NICE", "쇼핑"),
+            ("꽃물상", "쇼핑"),
+            ("(주) 니즈더펫", "쇼핑"),
+            ("주식회사 오앤권", "쇼핑"),
+            ("오앤권", "쇼핑"),
+            ("(주)에스씨케이 컴퍼니", "카페/간식"),
+            ("에스씨케이컴퍼니", "카페/간식"),
+            ("(주)세교푸드시스템", "식비"),
+        ]
+        for merchant, expected in reclassified_2022:
+            self.assertEqual(
+                classify_category(merchant),
+                expected,
+                f"2022 consensus mismatch for {merchant!r}: expected {expected!r}",
+            )
+
+        kept_other_2022 = [
+            "강아지왈츠",
+            "피에스씨  인천",
+            "(주)다우데이타",
+            "다우데이타",
+            "NICE결제대행",
+            "(PG)이니시스",
+            "GOOGLE *TEMPORARY HOLD",
+            "대표인증_3",
+            "이니시스_3",
+            "페이레터5",
+            "키오스크_1",
+            "공공기관_Fiserv",
+        ]
+        for merchant in kept_other_2022:
+            self.assertEqual(
+                classify_category(merchant),
+                "기타",
+                f"2022 kept-other mismatch for {merchant!r}",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
