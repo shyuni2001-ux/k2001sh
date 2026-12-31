@@ -1,0 +1,366 @@
+{
+  "schema_version": 1,
+  "updated_at": "2026-12-30T23:12:39",
+  "policies": {
+    "2024": {
+      "year": 2024,
+      "version": "2024.1",
+      "effective_date": "2024-01-01",
+      "updated_at": "2024-01-01T00:00:00",
+      "source_name": "2024년 귀속 조세특례제한법 (기본)",
+      "min_spend_ratio": 0.25,
+      "rates": {
+        "credit": 0.15,
+        "debit": 0.3,
+        "cash_receipt": 0.3,
+        "culture": 0.3,
+        "market": 0.4,
+        "transit": 0.4
+      },
+      "culture_salary_cap": 70000000,
+      "basic_limits": {
+        "salary_threshold": 70000000,
+        "under_or_equal": {
+          "base": 3000000,
+          "child_1_bonus": 0,
+          "child_2_plus_bonus": 0,
+          "extra_limit": 3000000
+        },
+        "over": {
+          "base": 2500000,
+          "child_1_bonus": 0,
+          "child_2_plus_bonus": 0,
+          "extra_limit": 2000000
+        }
+      },
+      "local_tax_multiplier": 1.1,
+      "income_tax_brackets": [
+        {
+          "up_to": 14000000,
+          "rate": 0.06,
+          "progressive_deduction": 0,
+          "label": "1,400만원 이하 (6.6%)"
+        },
+        {
+          "up_to": 50000000,
+          "rate": 0.15,
+          "progressive_deduction": 1260000,
+          "label": "5,000만원 이하 (16.5%)"
+        },
+        {
+          "up_to": 88000000,
+          "rate": 0.24,
+          "progressive_deduction": 5760000,
+          "label": "8,800만원 이하 (26.4%)"
+        },
+        {
+          "up_to": 150000000,
+          "rate": 0.35,
+          "progressive_deduction": 15440000,
+          "label": "1.5억원 이하 (38.5%)"
+        },
+        {
+          "up_to": 300000000,
+          "rate": 0.38,
+          "progressive_deduction": 19940000,
+          "label": "3억원 이하 (41.8%)"
+        },
+        {
+          "up_to": 500000000,
+          "rate": 0.4,
+          "progressive_deduction": 25940000,
+          "label": "5억원 이하 (44.0%)"
+        },
+        {
+          "up_to": 1000000000,
+          "rate": 0.42,
+          "progressive_deduction": 35940000,
+          "label": "10억원 이하 (46.2%)"
+        },
+        {
+          "up_to": null,
+          "rate": 0.45,
+          "progressive_deduction": 65940000,
+          "label": "10억원 초과 (49.5%)"
+        }
+      ],
+      "changelog": [
+        {
+          "at": "2024-01-01",
+          "version": "2024.1",
+          "note": "2024년 귀속 법령 프리셋 (신용 15%, 체크·현금·문화 30%, 전통시장·대중교통 40%)"
+        }
+      ]
+    },
+    "2025": {
+      "year": 2025,
+      "version": "2025.1",
+      "effective_date": "2025-07-01",
+      "updated_at": "2025-07-01T00:00:00",
+      "source_name": "2025년 귀속 조세특례제한법 (체육시설 문화비 포함)",
+      "min_spend_ratio": 0.25,
+      "rates": {
+        "credit": 0.15,
+        "debit": 0.3,
+        "cash_receipt": 0.3,
+        "culture": 0.3,
+        "market": 0.4,
+        "transit": 0.4
+      },
+      "culture_salary_cap": 70000000,
+      "basic_limits": {
+        "salary_threshold": 70000000,
+        "under_or_equal": {
+          "base": 3000000,
+          "child_1_bonus": 0,
+          "child_2_plus_bonus": 0,
+          "extra_limit": 3000000
+        },
+        "over": {
+          "base": 2500000,
+          "child_1_bonus": 0,
+          "child_2_plus_bonus": 0,
+          "extra_limit": 2000000
+        }
+      },
+      "local_tax_multiplier": 1.1,
+      "income_tax_brackets": [
+        {
+          "up_to": 14000000,
+          "rate": 0.06,
+          "progressive_deduction": 0,
+          "label": "1,400만원 이하 (6.6%)"
+        },
+        {
+          "up_to": 50000000,
+          "rate": 0.15,
+          "progressive_deduction": 1260000,
+          "label": "5,000만원 이하 (16.5%)"
+        },
+        {
+          "up_to": 88000000,
+          "rate": 0.24,
+          "progressive_deduction": 5760000,
+          "label": "8,800만원 이하 (26.4%)"
+        },
+        {
+          "up_to": 150000000,
+          "rate": 0.35,
+          "progressive_deduction": 15440000,
+          "label": "1.5억원 이하 (38.5%)"
+        },
+        {
+          "up_to": 300000000,
+          "rate": 0.38,
+          "progressive_deduction": 19940000,
+          "label": "3억원 이하 (41.8%)"
+        },
+        {
+          "up_to": 500000000,
+          "rate": 0.4,
+          "progressive_deduction": 25940000,
+          "label": "5억원 이하 (44.0%)"
+        },
+        {
+          "up_to": 1000000000,
+          "rate": 0.42,
+          "progressive_deduction": 35940000,
+          "label": "10억원 이하 (46.2%)"
+        },
+        {
+          "up_to": null,
+          "rate": 0.45,
+          "progressive_deduction": 65940000,
+          "label": "10억원 초과 (49.5%)"
+        }
+      ],
+      "changelog": [
+        {
+          "at": "2025-07-01",
+          "version": "2025.1",
+          "note": "2025년 귀속 법령 프리셋 (수영장·체력단련장 시설이용료 문화비 30% 확대 반영)"
+        }
+      ]
+    },
+    "2026": {
+      "year": 2026,
+      "version": "2026.1",
+      "effective_date": "2026-01-01",
+      "updated_at": "2026-01-01T00:00:00",
+      "source_name": "2026년 귀속 조세특례제한법 (자녀 가산한도 신설)",
+      "min_spend_ratio": 0.25,
+      "rates": {
+        "credit": 0.15,
+        "debit": 0.3,
+        "cash_receipt": 0.3,
+        "culture": 0.3,
+        "market": 0.4,
+        "transit": 0.4
+      },
+      "culture_salary_cap": 70000000,
+      "basic_limits": {
+        "salary_threshold": 70000000,
+        "under_or_equal": {
+          "base": 3000000,
+          "child_1_bonus": 500000,
+          "child_2_plus_bonus": 1000000,
+          "extra_limit": 3000000
+        },
+        "over": {
+          "base": 2500000,
+          "child_1_bonus": 250000,
+          "child_2_plus_bonus": 500000,
+          "extra_limit": 2000000
+        }
+      },
+      "local_tax_multiplier": 1.1,
+      "income_tax_brackets": [
+        {
+          "up_to": 14000000,
+          "rate": 0.06,
+          "progressive_deduction": 0,
+          "label": "1,400만원 이하 (6.6%)"
+        },
+        {
+          "up_to": 50000000,
+          "rate": 0.15,
+          "progressive_deduction": 1260000,
+          "label": "5,000만원 이하 (16.5%)"
+        },
+        {
+          "up_to": 88000000,
+          "rate": 0.24,
+          "progressive_deduction": 5760000,
+          "label": "8,800만원 이하 (26.4%)"
+        },
+        {
+          "up_to": 150000000,
+          "rate": 0.35,
+          "progressive_deduction": 15440000,
+          "label": "1.5억원 이하 (38.5%)"
+        },
+        {
+          "up_to": 300000000,
+          "rate": 0.38,
+          "progressive_deduction": 19940000,
+          "label": "3억원 이하 (41.8%)"
+        },
+        {
+          "up_to": 500000000,
+          "rate": 0.4,
+          "progressive_deduction": 25940000,
+          "label": "5억원 이하 (44.0%)"
+        },
+        {
+          "up_to": 1000000000,
+          "rate": 0.42,
+          "progressive_deduction": 35940000,
+          "label": "10억원 이하 (46.2%)"
+        },
+        {
+          "up_to": null,
+          "rate": 0.45,
+          "progressive_deduction": 65940000,
+          "label": "10억원 초과 (49.5%)"
+        }
+      ],
+      "changelog": [
+        {
+          "at": "2026-01-01",
+          "version": "2026.1",
+          "note": "2026년 귀속 법령 프리셋 (7천만원 이하 자녀1명 +50만/2명+ +100만, 초과 +25만/+50만 가산)"
+        }
+      ]
+    },
+    "2027": {
+      "year": 2027,
+      "version": "2027.1",
+      "effective_date": "2027-01-01",
+      "updated_at": "2027-01-01T00:00:00",
+      "source_name": "2027년 귀속 일몰 가정 프리셋 (대중교통 30%, 연장 시 즉시 수정)",
+      "min_spend_ratio": 0.25,
+      "rates": {
+        "credit": 0.15,
+        "debit": 0.3,
+        "cash_receipt": 0.3,
+        "culture": 0.3,
+        "market": 0.4,
+        "transit": 0.3
+      },
+      "culture_salary_cap": 70000000,
+      "basic_limits": {
+        "salary_threshold": 70000000,
+        "under_or_equal": {
+          "base": 3000000,
+          "child_1_bonus": 500000,
+          "child_2_plus_bonus": 1000000,
+          "extra_limit": 3000000
+        },
+        "over": {
+          "base": 2500000,
+          "child_1_bonus": 250000,
+          "child_2_plus_bonus": 500000,
+          "extra_limit": 2000000
+        }
+      },
+      "local_tax_multiplier": 1.1,
+      "income_tax_brackets": [
+        {
+          "up_to": 14000000,
+          "rate": 0.06,
+          "progressive_deduction": 0,
+          "label": "1,400만원 이하 (6.6%)"
+        },
+        {
+          "up_to": 50000000,
+          "rate": 0.15,
+          "progressive_deduction": 1260000,
+          "label": "5,000만원 이하 (16.5%)"
+        },
+        {
+          "up_to": 88000000,
+          "rate": 0.24,
+          "progressive_deduction": 5760000,
+          "label": "8,800만원 이하 (26.4%)"
+        },
+        {
+          "up_to": 150000000,
+          "rate": 0.35,
+          "progressive_deduction": 15440000,
+          "label": "1.5억원 이하 (38.5%)"
+        },
+        {
+          "up_to": 300000000,
+          "rate": 0.38,
+          "progressive_deduction": 19940000,
+          "label": "3억원 이하 (41.8%)"
+        },
+        {
+          "up_to": 500000000,
+          "rate": 0.4,
+          "progressive_deduction": 25940000,
+          "label": "5억원 이하 (44.0%)"
+        },
+        {
+          "up_to": 1000000000,
+          "rate": 0.42,
+          "progressive_deduction": 35940000,
+          "label": "10억원 이하 (46.2%)"
+        },
+        {
+          "up_to": null,
+          "rate": 0.45,
+          "progressive_deduction": 65940000,
+          "label": "10억원 초과 (49.5%)"
+        }
+      ],
+      "changelog": [
+        {
+          "at": "2027-01-01",
+          "version": "2027.1",
+          "note": "2027년 귀속 일몰 가정 프리셋 (대중교통 40%→30%; 특례 연장 시 정책 수정/동기화로 즉시 반영 가능)"
+        }
+      ]
+    }
+  }
+}

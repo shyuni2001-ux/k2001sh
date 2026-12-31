@@ -1,0 +1,20 @@
+# Local SQLite database & server logs (private financial data)
+data/*.db
+data/*.db-wal
+data/*.db-shm
+data/*.log
+data/*.tmp
+
+# Python artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+
+# Environment & OS files
+.env
+.env.*
+.DS_Store
+Thumbs.db

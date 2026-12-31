@@ -1,0 +1,21 @@
+{
+  "name": "카드한눈 · 실시간 카드 가계부",
+  "short_name": "카드한눈",
+  "description": "아이폰 카드 승인 문자를 실시간으로 기록하고 월간·분기·연간 소비를 한눈에 비교하는 스마트 가계부",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#F2F4F6",
+  "theme_color": "#3182F6",
+  "lang": "ko-KR",
+  "categories": ["finance", "productivity"],
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

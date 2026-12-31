@@ -1,0 +1,886 @@
+"""Comprehensive unit tests for backend.sms_parser."""
+
+from __future__ import annotations
+
+import hashlib
+import unittest
+
+from backend.sms_parser import (
+    CARD_COMPANIES,
+    CATEGORIES,
+    SAMPLE_SMS_LIST,
+    classify_category,
+    classify_tax_special_type,
+    detect_payment_method,
+    parse_card_sms,
+)
+
+EXPECTED_RESULT_KEYS = {
+    "parsed",
+    "card_company",
+    "card_last4",
+    "amount",
+    "raw_amount",
+    "currency",
+    "merchant",
+    "category",
+    "payment_method",
+    "tax_special_type",
+    "tx_type",
+    "installment_months",
+    "accumulated_amount",
+    "tx_datetime",
+    "raw_sms",
+    "sender",
+    "dedup_hash",
+    "confidence",
+    "error",
+}
+
+
+class TestMajorIssuers(unittest.TestCase):
+    REF_TIME = "2026-05-20T18:00:00"
+
+    def _assert_contract(self, res: dict) -> None:
+        self.assertEqual(set(res.keys()), EXPECTED_RESULT_KEYS)
+        self.assertIsInstance(res["parsed"], bool)
+        self.assertIsInstance(res["amount"], int)
+        self.assertIsInstance(res["raw_amount"], int)
+        self.assertIsInstance(res["installment_months"], int)
+        self.assertIsInstance(res["confidence"], float)
+        self.assertIn(res["tx_type"], ("approval", "cancel"))
+        self.assertIn(res["category"], CATEGORIES)
+        self.assertIn(res["payment_method"], ("credit", "debit", "cash_receipt"))
+        self.assertIn(res["tax_special_type"], ("none", "transit", "culture", "market"))
+        if res["parsed"]:
+            self.assertIn(res["card_company"], CARD_COMPANIES)
+            self.assertIsNone(res["error"])
+            self.assertEqual(len(res["dedup_hash"]), 64)
+            self.assertRegex(res["tx_datetime"], r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$")
+
+    def test_01_shinhan_multiline(self) -> None:
+        sms = (
+            "[Web발신]\n"
+            "신한카드승인 홍*동(1234) 05/12 14:23\n"
+            "15,800원 일시불\n"
+            "스타벅스코리아\n"
+            "누적 342,500원"
+        )
+        res = parse_card_sms(sms, sender="1544-7200", received_at=self.REF_TIME)
+        self._assert_contract(res)
+        self.assertTrue(res["parsed"])
+        self.assertEqual(res["card_company"], "신한카드")
+        self.assertEqual(res["card_last4"], "1234")
+        self.assertEqual(res["amount"], 15800)
+        self.assertEqual(res["raw_amount"], 15800)
+        self.assertEqual(res["currency"], "KRW")
+        self.assertEqual(res["merchant"], "스타벅스코리아")
+        self.assertEqual(res["category"], "카페/간식")
+        self.assertEqual(res["tx_type"], "approval")
+        self.assertEqual(res["installment_months"], 0)
+        self.assertEqual(res["accumulated_amount"], 342500)
+        self.assertEqual(res["tx_datetime"], "2026-05-12T14:23:00")
+
+    def test_02_shinhan_single_line(self) -> None:
+        sms = "[Web발신] 신한카드(1234)승인 홍*동 12,500원(일시불) 03/15 12:30 배달의민족 누적125,400원"
+        res = parse_card_sms(sms, received_at=self.REF_TIME)
+        self._assert_contract(res)
+        self.assertTrue(res["parsed"])
+        self.assertEqual(res["card_company"], "신한카드")
+        self.assertEqual(res["card_last4"], "1234")
+        self.assertEqual(res["amount"], 12500)
+        self.assertEqual(res["merchant"], "배달의민족")
+        self.assertEqual(res["category"], "식비")
+        self.assertEqual(res["accumulated_amount"], 125400)
+        self.assertEqual(res["tx_datetime"], "2026-03-15T12:30:00")
+
+    def test_03_samsung_multiline_installment(self) -> None:
+        sms = (
+            "[Web발신]\n"
+            "삼성카드승인 홍*동\n"
+            "5*6*\n"
+            "05/14 19:20\n"
+            "쿠팡(주)\n"
+            "45,900원 3개월\n"
+            "누적1,234,567원"
+        )
+        res = parse_card_sms(sms, sender="1588-8700", received_at=self.REF_TIME)
+        self._assert_contract(res)
+        self.assertTrue(res["parsed"])
+        self.assertEqual(res["card_company"], "삼성카드")
+        self.assertEqual(res["card_last4"], "5*6*")
+        self.assertEqual(res["amount"], 45900)
+        self.assertEqual(res["merchant"], "쿠팡(주)")
+        self.assertEqual(res["category"], "쇼핑")
+        self.assertEqual(res["installment_months"], 3)
+        self.assertEqual(res["accumulated_amount"], 1234567)
+
+    def test_04_samsung_compact_digits_attached(self) -> None:
+        sms = (
+            "[Web발신]\n"
+            "삼성5678승인\n"
+            "홍*동\n"
+            "32,000원 일시불\n"
+            "05/14 13:15 올리브영 강남점\n"
+            "누적 520,000원"
+        )
+        res = parse_card_sms(sms, received_at=self.REF_TIME)
+        self._assert_contract(res)
+        self.assertTrue(res["parsed"])
+        self.assertEqual(res["card_company"], "삼성카드")
+        self.assertEqual(res["card_last4"], "5678")
+        self.assertEqual(res["amount"], 32000)
+        self.assertEqual(res["merchant"], "올리브영 강남점")
+        self.assertEqual(res["category"], "쇼핑")
+        self.assertEqual(res["accumulated_amount"], 520000)
+
+    def test_05_hyundai_zero_padded_installment(self) -> None:
+        sms = (
+            "[Web발신]\n"
+            "현대카드M 승인 홍*동\n"
+            "120,000원 03개월할부\n"
+            "05/15 15:40 무신사스토어\n"
+            "누적 602,000원"
+        )
+        res = parse_card_sms(sms, sender="1577-6200", received_at=self.REF_TIME)
+        self._assert_contract(res)
+        self.assertTrue(res["parsed"])
+        self.assertEqual(res["card_company"], "현대카드")
+        self.assertEqual(res["amount"], 120000)
+        self.assertEqual(res["installment_months"], 3)
+        self.assertEqual(res["merchant"], "무신사스토어")
+        self.assertEqual(res["category"], "쇼핑")
+        self.assertEqual(res["accumulated_amount"], 602000)
+
+    def test_06_kb_kookmin_multiline(self) -> None:
+        sms = (
+            "[Web발신]\n"
+            "KB국민카드승인\n"
+            "홍*동님\n"
+            "05/16 09:15\n"
+            "4,500원\n"
+            "일시불\n"
+            "투썸플레이스\n"
+            "누적215,400원"
+        )
+        res = parse_card_sms(sms, sender="1588-1688", received_at=self.REF_TIME)
+        self._assert_contract(res)
+        self.assertTrue(res["parsed"])
+        self.assertEqual(res["card_company"], "KB국민카드")
+        self.assertEqual(res["amount"], 4500)
+        self.assertEqual(res["merchant"], "투썸플레이스")
+        self.assertEqual(res["category"], "카페/간식")
+        self.assertEqual(res["accumulated_amount"], 215400)
+
+    def test_07_kb_check_card_with_last4(self) -> None:
+        sms = (
+            "[Web발신]\n"
+            "KB국민체크(8901)\n"
+            "홍*동님\n"
+            "05/16 11:30\n"
+            "7,200원\n"
+            "CU서초점\n"
+            "사용"
+        )
+        res = parse_card_sms(sms, received_at=self.REF_TIME)
+        self._assert_contract(res)
+        self.assertTrue(res["parsed"])
+        self.assertEqual(res["card_company"], "KB국민카드")
+        self.assertEqual(res["card_last4"], "8901")
+        self.assertEqual(res["amount"], 7200)
+        self.assertEqual(res["merchant"], "CU서초점")
+        self.assertEqual(res["category"], "마트/편의점")
+
+    def test_08_kb_compact_bracket(self) -> None:
+        sms = "[Web발신]\n[KB]05/16 18:20 23,000원 이마트24 승인 홍*동"
+        res = parse_card_sms(sms, received_at=self.REF_TIME)
+        self._assert_contract(res)
+        self.assertTrue(res["parsed"])
+        self.assertEqual(res["card_company"], "KB국민카드")
+        self.assertEqual(res["amount"], 23000)
+        self.assertEqual(res["merchant"], "이마트24")
+        self.assertEqual(res["category"], "마트/편의점")
+
+    def test_09_woori_card(self) -> None:
+        sms = (
+            "[Web발신]\n"
+            "우리(4321)승인\n"
+            "홍*동님\n"
+            "18,500원 일시불\n"
+            "05/17 12:45\n"
+            "김밥천국 강남점\n"
+            "누적 310,000원"
+        )
+        res = parse_card_sms(sms, sender="1588-9955", received_at=self.REF_TIME)
+        self._assert_contract(res)
+        self.assertTrue(res["parsed"])
+        self.assertEqual(res["card_company"], "우리카드")
+        self.assertEqual(res["card_last4"], "4321")
+        self.assertEqual(res["amount"], 18500)
+        self.assertEqual(res["merchant"], "김밥천국 강남점")
+        self.assertEqual(res["category"], "식비")
+
+    def test_10_hana_card_single_line(self) -> None:
+        sms = "[Web발신] 하나(2468)승인 홍*동 35,000원 일시불 05/18 14:20 홈플러스 누적450,000원"
+        res = parse_card_sms(sms, sender="1800-1111", received_at=self.REF_TIME)
+        self._assert_contract(res)
+        self.assertTrue(res["parsed"])
+        self.assertEqual(res["card_company"], "하나카드")
+        self.assertEqual(res["card_last4"], "2468")
+        self.assertEqual(res["amount"], 35000)
+        self.assertEqual(res["merchant"], "홈플러스")
+        self.assertEqual(res["category"], "마트/편의점")
+        self.assertEqual(res["accumulated_amount"], 450000)
+
+    def test_11_lotte_card(self) -> None:
+        sms = (
+            "[Web발신]\n"
+            "롯데(7788)승인 홍*동\n"
+            "54,000원 일시불\n"
+            "05/19 16:30\n"
+            "코레일(철도)\n"
+            "누적 620,000원"
+        )
+        res = parse_card_sms(sms, sender="1588-8100", received_at=self.REF_TIME)
+        self._assert_contract(res)
+        self.assertTrue(res["parsed"])
+        self.assertEqual(res["card_company"], "롯데카드")
+        self.assertEqual(res["card_last4"], "7788")
+        self.assertEqual(res["amount"], 54000)
+        self.assertEqual(res["merchant"], "코레일(철도)")
+        self.assertEqual(res["category"], "교통/주유")
+
+    def test_12_nh_nonghyup_card(self) -> None:
+        sms = (
+            "[Web발신]\n"
+            "NH농협체크(3344)승인 홍*동\n"
+            "9,500원\n"
+            "05/20 13:10\n"
+            "다이소강남점"
+        )
+        res = parse_card_sms(sms, sender="1644-4000", received_at=self.REF_TIME)
+        self._assert_contract(res)
+        self.assertTrue(res["parsed"])
+        self.assertEqual(res["card_company"], "NH농협카드")
+        self.assertEqual(res["card_last4"], "3344")
+        self.assertEqual(res["amount"], 9500)
+        self.assertEqual(res["merchant"], "다이소강남점")
+        self.assertEqual(res["category"], "마트/편의점")
+
+    def test_13_bc_card(self) -> None:
+        sms = (
+            "[Web발신]\n"
+            "BC(9012)승인 홍*동\n"
+            "65,000원 일시불\n"
+            "05/19 20:10\n"
+            "GS칼텍스 서초주유소\n"
+            "누적 380,000원"
+        )
+        res = parse_card_sms(sms, sender="1588-4000", received_at=self.REF_TIME)
+        self._assert_contract(res)
+        self.assertTrue(res["parsed"])
+        self.assertEqual(res["card_company"], "BC카드")
+        self.assertEqual(res["card_last4"], "9012")
+        self.assertEqual(res["amount"], 65000)
+        self.assertEqual(res["merchant"], "GS칼텍스 서초주유소")
+        self.assertEqual(res["category"], "교통/주유")
+
+    def test_14_kakaobank(self) -> None:
+        sms = (
+            "[Web발신]\n"
+            "카카오뱅크 체크카드 승인\n"
+            "홍*동(1122)\n"
+            "05/18 12:05\n"
+            "12,000원\n"
+            "쿠팡이츠"
+        )
+        res = parse_card_sms(sms, sender="1599-3333", received_at=self.REF_TIME)
+        self._assert_contract(res)
+        self.assertTrue(res["parsed"])
+        self.assertEqual(res["card_company"], "카카오뱅크")
+        self.assertEqual(res["card_last4"], "1122")
+        self.assertEqual(res["amount"], 12000)
+        self.assertEqual(res["merchant"], "쿠팡이츠")
+        self.assertEqual(res["category"], "식비")
+
+    def test_15_tossbank(self) -> None:
+        sms = (
+            "[Web발신]\n"
+            "[토스뱅크] 19,800원 결제완료\n"
+            "05/18 15:10 네이버페이"
+        )
+        res = parse_card_sms(sms, sender="1661-7654", received_at=self.REF_TIME)
+        self._assert_contract(res)
+        self.assertTrue(res["parsed"])
+        self.assertEqual(res["card_company"], "토스뱅크")
+        self.assertEqual(res["amount"], 19800)
+        self.assertEqual(res["merchant"], "네이버페이")
+        self.assertEqual(res["category"], "쇼핑")
+
+    def test_16_ibk_bank(self) -> None:
+        sms = (
+            "[Web발신]\n"
+            "IBK기업은행(5566)승인 홍*동\n"
+            "42,000원 일시불\n"
+            "05/17 17:30\n"
+            "이마트 역삼점\n"
+            "누적 270,000원"
+        )
+        res = parse_card_sms(sms, sender="1566-2566", received_at=self.REF_TIME)
+        self._assert_contract(res)
+        self.assertTrue(res["parsed"])
+        self.assertEqual(res["card_company"], "IBK기업은행")
+        self.assertEqual(res["card_last4"], "5566")
+        self.assertEqual(res["amount"], 42000)
+        self.assertEqual(res["merchant"], "이마트 역삼점")
+        self.assertEqual(res["category"], "마트/편의점")
+
+    def test_17_citi_card(self) -> None:
+        sms = (
+            "[Web발신]\n"
+            "씨티카드승인 홍*동(6677)\n"
+            "88,000원 일시불\n"
+            "05/16 19:45\n"
+            "아웃백스테이크하우스\n"
+            "누적 512,000원"
+        )
+        res = parse_card_sms(sms, sender="1566-1000", received_at=self.REF_TIME)
+        self._assert_contract(res)
+        self.assertTrue(res["parsed"])
+        self.assertEqual(res["card_company"], "씨티카드")
+        self.assertEqual(res["card_last4"], "6677")
+        self.assertEqual(res["amount"], 88000)
+        self.assertEqual(res["merchant"], "아웃백스테이크하우스")
+        self.assertEqual(res["category"], "식비")
+
+    def test_18_generic_fallback_minor_issuer(self) -> None:
+        sms = "[Web발신]\n수협체크승인 홍*동 05/15 10:05 6,300원 세븐일레븐"
+        res = parse_card_sms(sms, received_at=self.REF_TIME)
+        self._assert_contract(res)
+        self.assertTrue(res["parsed"])
+        self.assertEqual(res["card_company"], "기타카드")
+        self.assertEqual(res["amount"], 6300)
+        self.assertEqual(res["merchant"], "세븐일레븐")
+        self.assertEqual(res["category"], "마트/편의점")
+
+
+class TestSpecialCasesAndEdgeCases(unittest.TestCase):
+    def test_19_sender_inference_without_issuer_in_body(self) -> None:
+        sms = "[Web발신]\n승인 홍*동(1234) 05/19 12:00 11,000원 일시불 버거킹"
+        res = parse_card_sms(sms, sender="1544-7200", received_at="2026-05-20T12:00:00")
+        self.assertTrue(res["parsed"])
+        self.assertEqual(res["card_company"], "신한카드")
+        self.assertEqual(res["card_last4"], "1234")
+        self.assertEqual(res["merchant"], "버거킹")
+        self.assertEqual(res["category"], "식비")
+
+    def test_20_sender_inference_with_country_code(self) -> None:
+        sms = "승인 05/19 08:30 4,800원 메가커피"
+        res = parse_card_sms(sms, sender="+82-1588-8700", received_at="2026-05-20T12:00:00")
+        self.assertTrue(res["parsed"])
+        self.assertEqual(res["card_company"], "삼성카드")
+        self.assertEqual(res["merchant"], "메가커피")
+        self.assertEqual(res["category"], "카페/간식")
+
+    def test_21_cancel_keyword_approval_cancel(self) -> None:
+        sms = (
+            "[Web발신]\n"
+            "현대카드 승인취소\n"
+            "홍*동\n"
+            "28,500원 일시불\n"
+            "05/15 12:15 교촌치킨 역삼점"
+        )
+        res = parse_card_sms(sms, received_at="2026-05-20T12:00:00")
+        self.assertTrue(res["parsed"])
+        self.assertEqual(res["tx_type"], "cancel")
+        self.assertEqual(res["raw_amount"], 28500)
+        self.assertEqual(res["amount"], -28500)
+        self.assertEqual(res["merchant"], "교촌치킨 역삼점")
+
+    def test_22_cancel_keyword_short_and_negative_amount(self) -> None:
+        sms = "[Web발신]\n신한카드취소 홍*동(1234) 05/15 14:30 -12,000원 스타벅스"
+        res = parse_card_sms(sms, received_at="2026-05-20T12:00:00")
+        self.assertTrue(res["parsed"])
+        self.assertEqual(res["tx_type"], "cancel")
+        self.assertEqual(res["raw_amount"], 12000)
+        self.assertEqual(res["amount"], -12000)
+        self.assertEqual(res["merchant"], "스타벅스")
+
+    def test_23_cancel_detected_by_negative_amount_alone(self) -> None:
+        sms = "[Web발신]\n삼성카드(4455) 홍*동 05/15 15:00 -33,000원 요기요"
+        res = parse_card_sms(sms, received_at="2026-05-20T12:00:00")
+        self.assertTrue(res["parsed"])
+        self.assertEqual(res["tx_type"], "cancel")
+        self.assertEqual(res["raw_amount"], 33000)
+        self.assertEqual(res["amount"], -33000)
+
+    def test_24_rejected_transaction_not_counted(self) -> None:
+        for sms in (
+            "[Web발신]\n신한카드 승인거절(한도초과) 홍*동 150,000원 쿠팡",
+            "[Web발신]\n카카오뱅크 체크카드 결제거절 잔액부족 15,000원 GS25",
+            "[Web발신]\n현대카드 승인실패 50,000원 스타벅스",
+        ):
+            res = parse_card_sms(sms)
+            self.assertFalse(res["parsed"], f"Should reject: {sms}")
+            self.assertIsNotNone(res["error"])
+
+    def test_25_year_boundary_dec_received_in_jan(self) -> None:
+        sms = "[Web발신]\n신한카드승인 홍*동(1234) 12/31 23:58 25,000원 일시불 스타벅스"
+        res = parse_card_sms(sms, received_at="2026-01-01T00:05:00")
+        self.assertTrue(res["parsed"])
+        self.assertEqual(res["tx_datetime"], "2025-12-31T23:58:00")
+
+    def test_26_year_boundary_jan_received_in_dec_clock_skew(self) -> None:
+        sms = "[Web발신]\n신한카드승인 홍*동(1234) 01/01 00:02 9,000원 일시불 GS25"
+        res = parse_card_sms(sms, received_at="2025-12-31T23:59:30")
+        self.assertTrue(res["parsed"])
+        self.assertEqual(res["tx_datetime"], "2026-01-01T00:02:00")
+
+    def test_27_explicit_full_date_formats(self) -> None:
+        sms1 = "[Web발신]\n삼성카드승인 2025/11/03 09:40 14,000원 이디야커피"
+        res1 = parse_card_sms(sms1, received_at="2026-05-20T12:00:00")
+        self.assertEqual(res1["tx_datetime"], "2025-11-03T09:40:00")
+
+        sms2 = "[Web발신]\n현대카드 승인 2026.04.09 21:05:33 55,000원 야놀자"
+        res2 = parse_card_sms(sms2, received_at="2026-05-20T12:00:00")
+        self.assertEqual(res2["tx_datetime"], "2026-04-09T21:05:33")
+        self.assertEqual(res2["category"], "여행/숙박")
+
+    def test_28_dot_md_date_format(self) -> None:
+        sms = "[Web발신]\nKB국민카드승인 05.08 16:45 19,000원 메가박스"
+        res = parse_card_sms(sms, received_at="2026-05-20T12:00:00")
+        self.assertTrue(res["parsed"])
+        self.assertEqual(res["tx_datetime"], "2026-05-08T16:45:00")
+        self.assertEqual(res["category"], "문화/여가")
+
+    def test_29_installment_variants(self) -> None:
+        cases = [
+            ("신한카드승인 05/10 12:00 300,000원 6개월 하이마트", 6),
+            ("현대카드승인 05/10 12:00 600,000원 12개월할부 애플스토어", 12),
+            ("삼성카드승인 05/10 12:00 240,000원 무이자 4개월 지마켓", 4),
+            ("우리카드승인 05/10 12:00 180,000원 할부3개월 11번가", 3),
+            ("롯데카드승인 05/10 12:00 15,000원 일시불 김밥천국", 0),
+        ]
+        for sms, expected_months in cases:
+            res = parse_card_sms(sms, received_at="2026-05-20T12:00:00")
+            self.assertTrue(res["parsed"])
+            self.assertEqual(res["installment_months"], expected_months, sms)
+
+    def test_30_accumulated_and_balance_not_confused_with_amount(self) -> None:
+        sms = (
+            "[Web발신]\n"
+            "신한체크(1234)승인 홍*동\n"
+            "누적 1,520,000원\n"
+            "8,500원\n"
+            "05/15 11:20 세븐일레븐\n"
+            "잔액 420,000원"
+        )
+        res = parse_card_sms(sms, received_at="2026-05-20T12:00:00")
+        self.assertTrue(res["parsed"])
+        self.assertEqual(res["amount"], 8500)
+        self.assertEqual(res["raw_amount"], 8500)
+        self.assertEqual(res["accumulated_amount"], 1520000)
+        self.assertEqual(res["merchant"], "세븐일레븐")
+
+    def test_31_overseas_usd_and_korean_dollar(self) -> None:
+        sms_usd = (
+            "[Web발신]\n"
+            "신한카드해외승인 홍*동(1234) 05/12 22:10\n"
+            "USD 12.50\n"
+            "NETFLIX.COM"
+        )
+        res1 = parse_card_sms(sms_usd, received_at="2026-05-20T12:00:00")
+        self.assertTrue(res1["parsed"])
+        self.assertEqual(res1["currency"], "USD")
+        self.assertGreater(res1["amount"], 10000)
+        self.assertEqual(res1["merchant"], "NETFLIX.COM")
+        self.assertEqual(res1["category"], "구독/통신")
+
+        sms_ko = "[Web발신]\n현대카드 해외승인 05/12 23:00 12.50달러 SPOTIFY"
+        res2 = parse_card_sms(sms_ko, received_at="2026-05-20T12:00:00")
+        self.assertTrue(res2["parsed"])
+        self.assertEqual(res2["currency"], "USD")
+        self.assertEqual(res2["amount"], res1["amount"])
+        self.assertEqual(res2["category"], "구독/통신")
+
+    def test_32_overseas_jpy_and_dual_krw(self) -> None:
+        sms_jpy = "[Web발신]\n삼성카드 해외승인 05/13 18:00 JPY 1,500 STARBUCKS TOKYO"
+        res1 = parse_card_sms(sms_jpy, received_at="2026-05-20T12:00:00")
+        self.assertTrue(res1["parsed"])
+        self.assertEqual(res1["currency"], "JPY")
+        self.assertGreater(res1["amount"], 10000)
+        self.assertEqual(res1["category"], "카페/간식")
+
+        sms_dual = "[Web발신]\nKB국민카드 해외승인 05/13 18:30 USD 12.50 (17,250원) APPLE.COM/BILL"
+        res2 = parse_card_sms(sms_dual, received_at="2026-05-20T12:00:00")
+        self.assertTrue(res2["parsed"])
+        self.assertEqual(res2["currency"], "USD")
+        self.assertEqual(res2["amount"], 17250)
+        self.assertEqual(res2["category"], "구독/통신")
+
+    def test_33_merchant_with_issuer_name_does_not_corrupt_company_or_merchant(self) -> None:
+        cases = [
+            (
+                "[Web발신]\nKB국민카드승인 홍*동 05/14 15:00 95,000원 일시불 현대백화점 판교점",
+                "KB국민카드",
+                "현대백화점 판교점",
+                "쇼핑",
+            ),
+            (
+                "[Web발신]\n신한카드승인 홍*동(1234) 05/14 19:00 30,000원 일시불 롯데시네마 월드타워",
+                "신한카드",
+                "롯데시네마 월드타워",
+                "문화/여가",
+            ),
+            (
+                "[Web발신]\nNH농협카드승인 홍*동 05/14 11:00 41,000원 일시불 하나로마트 양재점",
+                "NH농협카드",
+                "하나로마트 양재점",
+                "마트/편의점",
+            ),
+            (
+                "[Web발신]\n우리카드승인 홍*동 05/14 21:00 38,000원 일시불 포차 1943 강남점",
+                "우리카드",
+                "포차 1943 강남점",
+                "식비",
+            ),
+        ]
+        for sms, exp_card, exp_merchant, exp_cat in cases:
+            res = parse_card_sms(sms, received_at="2026-05-20T12:00:00")
+            self.assertTrue(res["parsed"], sms)
+            self.assertEqual(res["card_company"], exp_card, sms)
+            self.assertEqual(res["merchant"], exp_merchant, sms)
+            self.assertEqual(res["category"], exp_cat, sms)
+
+    def test_34_dedup_hash_exact_specification_and_consistency(self) -> None:
+        sms_a = (
+            "[Web발신]\n"
+            "신한카드승인 홍*동(1234) 05/12 14:23\n"
+            "15,800원 일시불\n"
+            "스타벅스코리아\n"
+            "누적 342,500원"
+        )
+        sms_b = "신한카드승인 05/12 14:23 15,800원 스타벅스코리아"
+        res_a = parse_card_sms(sms_a, received_at="2026-05-20T12:00:00")
+        res_b = parse_card_sms(sms_b, received_at="2026-05-20T12:00:00")
+
+        self.assertEqual(res_a["dedup_hash"], res_b["dedup_hash"])
+
+        expected_payload = "신한카드|15800|approval|스타벅스코리아|2026-05-12T14:23"
+        expected_hash = hashlib.sha256(expected_payload.encode("utf-8")).hexdigest()
+        self.assertEqual(res_a["dedup_hash"], expected_hash)
+
+        # Cancel of the same amount/merchant/minute must have a different hash.
+        sms_cancel = "신한카드취소 05/12 14:23 15,800원 스타벅스코리아"
+        res_cancel = parse_card_sms(sms_cancel, received_at="2026-05-20T12:00:00")
+        self.assertNotEqual(res_a["dedup_hash"], res_cancel["dedup_hash"])
+
+    def test_35_non_card_spam_auth_statement_bank_transfer_return_false(self) -> None:
+        non_card_messages = [
+            "",
+            "   \n\t  ",
+            "오늘 저녁에 뭐 먹을까?",
+            "[Web발신] 신한카드 본인확인 인증번호 [482910]을 입력해주세요.",
+            "[Web발신] (광고) 삼성카드 50,000원 캐시백 이벤트! 무료수신거부 080-123-4567",
+            "[Web발신] 현대카드 5월 결제예정금액 1,250,000원 결제일 05/25",
+            "[Web발신] 카카오뱅크 입금 500,000원 홍길동 잔액 1,234,567원",
+            "[Web발신] IBK기업은행 출금 100,000원 홍길동 잔액 200,000원",
+            "[Web발신] 국민은행 계좌이체 300,000원 완료",
+            "[Web발신] 롯데카드 카드발급 배송안내 문자를 확인해주세요.",
+        ]
+        for msg in non_card_messages:
+            res = parse_card_sms(msg)
+            self.assertFalse(res["parsed"], f"Expected parsed=False for: {msg!r}")
+            self.assertEqual(res["dedup_hash"], "")
+            self.assertIsNotNone(res["error"])
+
+    def test_36_crlf_and_explicit_merchant_label(self) -> None:
+        sms = (
+            "[Web발신]\r\n"
+            "하나카드 승인\r\n"
+            "금액: 22,000원 일시불\r\n"
+            "일시: 05/19 18:10\r\n"
+            "가맹점: 연세치과의원\r\n"
+        )
+        res = parse_card_sms(sms, received_at="2026-05-20T12:00:00")
+        self.assertTrue(res["parsed"])
+        self.assertEqual(res["card_company"], "하나카드")
+        self.assertEqual(res["amount"], 22000)
+        self.assertEqual(res["merchant"], "연세치과의원")
+        self.assertEqual(res["category"], "의료/건강")
+
+
+class TestCategoryClassificationAndSamples(unittest.TestCase):
+    def test_37_all_ten_categories_and_disambiguation(self) -> None:
+        cases = [
+            ("배달의민족", "식비"),
+            ("쿠팡이츠", "식비"),
+            ("요기요", "식비"),
+            ("롯데리아 강남점", "식비"),
+            ("스타벅스 역삼점", "카페/간식"),
+            ("투썸플레이스", "카페/간식"),
+            ("메가커피", "카페/간식"),
+            ("이디야커피", "카페/간식"),
+            ("카카오T 택시", "교통/주유"),
+            ("티머니 후불교통", "교통/주유"),
+            ("코레일 KTX", "교통/주유"),
+            ("GS칼텍스 주유소", "교통/주유"),
+            ("SK에너지 직영점", "교통/주유"),
+            ("올리브영", "쇼핑"),
+            ("쿠팡(주)", "쇼핑"),
+            ("네이버페이", "쇼핑"),
+            ("무신사", "쇼핑"),
+            ("지마켓", "쇼핑"),
+            ("11번가", "쇼핑"),
+            ("애플스토어 가로수길", "쇼핑"),
+            ("GS25 강남점", "마트/편의점"),
+            ("CU 서초점", "마트/편의점"),
+            ("세븐일레븐", "마트/편의점"),
+            ("이마트 성수점", "마트/편의점"),
+            ("홈플러스", "마트/편의점"),
+            ("다이소", "마트/편의점"),
+            ("서울아산병원", "의료/건강"),
+            ("온누리약국", "의료/건강"),
+            ("바른치과의원", "의료/건강"),
+            ("CGV용산", "문화/여가"),
+            ("롯데시네마", "문화/여가"),
+            ("네이버웹툰", "문화/여가"),
+            ("넷플릭스", "구독/통신"),
+            ("유튜브 프리미엄", "구독/통신"),
+            ("스포티파이", "구독/통신"),
+            ("APPLE.COM/BILL", "구독/통신"),
+            ("야놀자", "여행/숙박"),
+            ("여기어때", "여행/숙박"),
+            ("대한항공", "여행/숙박"),
+            ("SECURITY CONSULTING", "기타"),  # Must NOT false-match 'CU'
+            ("미확인 가맹점", "기타"),
+            ("", "기타"),
+        ]
+        for merchant, expected in cases:
+            self.assertEqual(
+                classify_category(merchant),
+                expected,
+                f"merchant={merchant!r} expected={expected!r}",
+            )
+
+    def test_38_sample_sms_list_completeness_and_parsing(self) -> None:
+        self.assertGreaterEqual(len(SAMPLE_SMS_LIST), 12)
+        seen_companies = set()
+        has_installment = False
+        has_cancel = False
+
+        for sample in SAMPLE_SMS_LIST:
+            self.assertEqual(
+                set(sample.keys()), {"label", "card_company", "sender", "text"}
+            )
+            res = parse_card_sms(
+                sample["text"],
+                sender=sample["sender"],
+                received_at="2026-12-30T12:00:00",
+            )
+            self.assertTrue(res["parsed"], f"Sample failed to parse: {sample['label']}")
+            self.assertEqual(
+                res["card_company"],
+                sample["card_company"],
+                f"Sample company mismatch: {sample['label']}",
+            )
+            self.assertNotEqual(res["merchant"], "미확인 가맹점", sample["label"])
+            self.assertGreater(res["raw_amount"], 0, sample["label"])
+            seen_companies.add(res["card_company"])
+            if res["installment_months"] > 0:
+                has_installment = True
+            if res["tx_type"] == "cancel":
+                has_cancel = True
+
+        self.assertGreaterEqual(len(seen_companies), 10)
+        self.assertTrue(has_installment, "SAMPLE_SMS_LIST must include an installment example")
+        self.assertTrue(has_cancel, "SAMPLE_SMS_LIST must include a cancellation example")
+
+
+class TestYearEndTaxDeductionParsing(unittest.TestCase):
+    REF_TIME = "2026-12-28T18:00:00"
+
+    def test_39_detect_payment_method_helper(self) -> None:
+        # Cash receipt
+        self.assertEqual(detect_payment_method("[국세청] 현금영수증 승인 15,000원"), "cash_receipt")
+        self.assertEqual(detect_payment_method("현금 영수증 발행 22,000원 광장시장"), "cash_receipt")
+        # Debit / check / prepaid
+        self.assertEqual(detect_payment_method("신한체크(1234)승인 8,900원 GS25", "신한카드"), "debit")
+        self.assertEqual(detect_payment_method("KB국민 체크카드 승인 12,000원", "KB국민카드"), "debit")
+        self.assertEqual(detect_payment_method("우리 직불카드 결제 5,000원", "우리카드"), "debit")
+        self.assertEqual(detect_payment_method("선불카드 결제 3,000원", "기타카드"), "debit")
+        self.assertEqual(detect_payment_method("[토스뱅크] 19,800원 결제완료 네이버페이", "토스뱅크"), "debit")
+        self.assertEqual(detect_payment_method("카카오뱅크 승인 9,000원 스타벅스", "카카오뱅크"), "debit")
+        # KakaoBank / TossBank explicit credit override
+        self.assertEqual(
+            detect_payment_method("카카오뱅크 신용카드 승인 50,000원 쿠팡", "카카오뱅크"),
+            "credit",
+        )
+        self.assertEqual(
+            detect_payment_method("토스뱅크 신용승인 30,000원 무신사", "토스뱅크"),
+            "credit",
+        )
+        # Standard credit & false-positive guard ("체크인호텔")
+        self.assertEqual(
+            detect_payment_method("신한카드승인 120,000원 체크인호텔", "신한카드"),
+            "credit",
+        )
+        self.assertEqual(detect_payment_method("삼성카드승인 45,900원 쿠팡", "삼성카드"), "credit")
+
+    def test_40_classify_tax_special_type_transit_and_exclusions(self) -> None:
+        # Eligible public transit
+        for merchant in (
+            "티머니 후불교통",
+            "모바일티머니",
+            "교통카드 충전",
+            "코레일(철도)",
+            "SRT 수서역",
+            "KTX 승차권",
+            "서울교통공사",
+            "지하철 2호선",
+            "고속버스 티머니",
+            "경기버스",
+            "공항철도",
+        ):
+            self.assertEqual(
+                classify_tax_special_type(merchant, "교통/주유"),
+                "transit",
+                f"Expected transit for {merchant!r}",
+            )
+
+        # Explicitly NOT transit: taxi, gas stations, highway tolls, parking, flights
+        for merchant in (
+            "카카오T 택시",
+            "카카오택시",
+            "개인택시",
+            "우버 택시",
+            "GS칼텍스 서초주유소",
+            "SK에너지 직영주유소",
+            "현대오일뱅크",
+            "S-OIL 주유소",
+            "하이패스 통행료",
+            "한국도로공사",
+            "코레일 주차장",
+            "대한항공",
+        ):
+            self.assertEqual(
+                classify_tax_special_type(merchant, "교통/주유"),
+                "none",
+                f"Expected none (not transit) for {merchant!r}",
+            )
+
+    def test_41_classify_tax_special_type_culture_and_market(self) -> None:
+        for merchant in (
+            "교보문고 강남점",
+            "예스24 도서",
+            "YES24",
+            "알라딘 중고서점",
+            "영풍문고 종로점",
+            "CGV용산아이파크몰",
+            "롯데시네마 월드타워",
+            "메가박스 코엑스",
+            "인터파크티켓",
+            "국립중앙박물관",
+            "서울시립미술관",
+            "예술의전당 공연",
+            "스포애니 강남점",
+            "바른필라테스",
+            "강남구민수영장",
+            "헬스장 회원권",
+            "공공체육시설",
+        ):
+            self.assertEqual(
+                classify_tax_special_type(merchant),
+                "culture",
+                f"Expected culture for {merchant!r}",
+            )
+
+        for merchant in (
+            "전통시장 상회",
+            "재래시장 청과",
+            "광장시장 빈대떡",
+            "망원시장 정육점",
+            "남대문시장 갈치조림",
+            "통인시장 도시락",
+            "온누리상품권 가맹점",
+        ):
+            self.assertEqual(
+                classify_tax_special_type(merchant),
+                "market",
+                f"Expected market for {merchant!r}",
+            )
+
+        # Pharmacy franchise 온누리약국 must NOT be misclassified as traditional market
+        self.assertEqual(classify_tax_special_type("온누리약국", "의료/건강"), "none")
+        # Regular merchants -> none
+        for merchant in ("스타벅스코리아", "쿠팡(주)", "이마트 역삼점", "배달의민족", ""):
+            self.assertEqual(classify_tax_special_type(merchant), "none")
+
+    def test_42_parse_card_sms_end_to_end_tax_fields(self) -> None:
+        # 1. Cash receipt at traditional market
+        sms_cash = (
+            "[Web발신]\n"
+            "[국세청] 현금영수증 승인\n"
+            "12/27 13:20\n"
+            "22,000원\n"
+            "광장시장 빈대떡"
+        )
+        res_cash = parse_card_sms(sms_cash, sender="126", received_at=self.REF_TIME)
+        self.assertTrue(res_cash["parsed"])
+        self.assertEqual(res_cash["payment_method"], "cash_receipt")
+        self.assertEqual(res_cash["tax_special_type"], "market")
+        self.assertEqual(res_cash["merchant"], "광장시장 빈대떡")
+        self.assertEqual(res_cash["amount"], 22000)
+
+        # 2. Check card on public transit
+        sms_transit = (
+            "[Web발신]\n"
+            "KB국민체크(8901)승인 홍*동님\n"
+            "12/28 08:25\n"
+            "54,200원\n"
+            "티머니 후불교통"
+        )
+        res_transit = parse_card_sms(sms_transit, sender="1588-1688", received_at=self.REF_TIME)
+        self.assertTrue(res_transit["parsed"])
+        self.assertEqual(res_transit["payment_method"], "debit")
+        self.assertEqual(res_transit["tax_special_type"], "transit")
+        self.assertEqual(res_transit["category"], "교통/주유")
+
+        # 3. Credit card on culture (bookstore / cinema / gym)
+        sms_culture = (
+            "[Web발신]\n"
+            "신한카드승인 홍*동(1234) 12/26 15:40\n"
+            "34,000원 일시불\n"
+            "교보문고 강남점"
+        )
+        res_culture = parse_card_sms(sms_culture, sender="1544-7200", received_at=self.REF_TIME)
+        self.assertTrue(res_culture["parsed"])
+        self.assertEqual(res_culture["payment_method"], "credit")
+        self.assertEqual(res_culture["tax_special_type"], "culture")
+
+        # 4. Failed parse still includes payment_method and tax_special_type keys
+        res_fail = parse_card_sms("안녕하세요 스팸문자입니다")
+        self.assertFalse(res_fail["parsed"])
+        self.assertEqual(set(res_fail.keys()), EXPECTED_RESULT_KEYS)
+        self.assertEqual(res_fail["payment_method"], "credit")
+        self.assertEqual(res_fail["tax_special_type"], "none")
+
+    def test_43_sample_sms_list_covers_tax_methods_and_specials(self) -> None:
+        methods = set()
+        specials = set()
+        for sample in SAMPLE_SMS_LIST:
+            res = parse_card_sms(
+                sample["text"],
+                sender=sample["sender"],
+                received_at=self.REF_TIME,
+            )
+            self.assertTrue(res["parsed"], sample["label"])
+            methods.add(res["payment_method"])
+            specials.add(res["tax_special_type"])
+
+        self.assertTrue({"credit", "debit", "cash_receipt"}.issubset(methods))
+        self.assertTrue({"transit", "culture", "market"}.issubset(specials))
+
+
+if __name__ == "__main__":
+    unittest.main()

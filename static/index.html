@@ -1,0 +1,1264 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="카드한눈" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="theme-color" content="#F2F4F6" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#0B0D12" media="(prefers-color-scheme: dark)" />
+  <meta name="description" content="아이폰 카드 승인 문자 실시간 자동 가계부 · 월간/분기/연간 소비 비교" />
+  <title>카드한눈 · 실시간 카드 가계부</title>
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+  <link rel="apple-touch-icon" href="/icon.svg" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <!-- ================= FULL-SCREEN iOS PIN LOCK OVERLAY ================= -->
+  <div id="pin-lock-overlay" class="pin-lock-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="pin-lock-title">
+    <div class="pin-lock-card">
+      <img src="/icon.svg" alt="" class="pin-lock-icon" width="58" height="58" />
+      <h1 id="pin-lock-title" class="pin-lock-title">카드한눈 잠금 해제</h1>
+      <p id="pin-lock-subtitle" class="pin-lock-subtitle">설정한 PIN 비밀번호를 입력해 주세요</p>
+      <div id="pin-dots" class="pin-dots" aria-live="polite"></div>
+      <div id="pin-lock-error" class="pin-lock-error" role="alert"></div>
+      <div id="pin-keypad" class="pin-keypad" aria-label="PIN 숫자 키패드">
+        <button type="button" class="pin-key" data-pin-digit="1">1</button>
+        <button type="button" class="pin-key" data-pin-digit="2">2</button>
+        <button type="button" class="pin-key" data-pin-digit="3">3</button>
+        <button type="button" class="pin-key" data-pin-digit="4">4</button>
+        <button type="button" class="pin-key" data-pin-digit="5">5</button>
+        <button type="button" class="pin-key" data-pin-digit="6">6</button>
+        <button type="button" class="pin-key" data-pin-digit="7">7</button>
+        <button type="button" class="pin-key" data-pin-digit="8">8</button>
+        <button type="button" class="pin-key" data-pin-digit="9">9</button>
+        <button type="button" class="pin-key pin-key-fn" id="pin-key-back" aria-label="지우기">⌫</button>
+        <button type="button" class="pin-key" data-pin-digit="0">0</button>
+        <button type="button" class="pin-key pin-key-ok" id="pin-key-submit">확인</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="app" class="app-shell">
+    <!-- Floating Real-Time Toast Banner -->
+    <div id="live-toast" class="live-toast" role="status" aria-live="polite" aria-atomic="true">
+      <span class="toast-dot" aria-hidden="true"></span>
+      <span id="live-toast-text" class="toast-text"></span>
+    </div>
+
+    <!-- Interactive Chart Tooltip -->
+    <div id="chart-tooltip" class="chart-tooltip" role="tooltip" aria-hidden="true"></div>
+
+    <!-- Sticky iOS Frosted Header -->
+    <header class="app-header">
+      <div class="header-left">
+        <img src="/icon.svg" alt="" class="brand-icon" width="28" height="28" />
+        <span class="brand-title">카드한눈</span>
+        <button id="demo-badge" class="demo-badge hidden" type="button" title="샘플 데이터 모드 — 눌러서 관리">
+          샘플
+        </button>
+      </div>
+      <div class="header-right">
+        <button id="sse-pill" class="sse-pill connecting" type="button" title="실시간 수신 및 동기화 상태 (눌러서 재연결)">
+          <span class="sse-dot" aria-hidden="true"></span>
+          <span id="sse-label" class="sse-label">연결 중</span>
+        </button>
+        <button id="theme-toggle" class="icon-btn" type="button" aria-label="다크/라이트 테마 전환" title="테마 전환">
+          <svg id="theme-icon-sun" class="theme-icon hidden" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+          </svg>
+          <svg id="theme-icon-moon" class="theme-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Scrollable Content -->
+    <main class="app-main">
+      <!-- ================= TAB 1: 한눈에 (DASHBOARD) ================= -->
+      <section id="view-dashboard" class="tab-view active" aria-label="한눈에 대시보드">
+        <!-- Segmented Control + Period Stepper -->
+        <div class="period-controls">
+          <div class="segmented-control" role="tablist" aria-label="분석 기간 단위">
+            <div id="segment-indicator" class="segment-indicator" aria-hidden="true"></div>
+            <button class="segment-btn active" type="button" role="tab" aria-selected="true" data-mode="monthly">월간</button>
+            <button class="segment-btn" type="button" role="tab" aria-selected="false" data-mode="quarterly">분기</button>
+            <button class="segment-btn" type="button" role="tab" aria-selected="false" data-mode="yearly">연간</button>
+          </div>
+          <div class="period-stepper">
+            <button id="period-prev" class="stepper-btn" type="button" aria-label="이전 기간">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"></polyline></svg>
+            </button>
+            <div class="period-label-wrap">
+              <span id="period-label" class="period-label tabular">2026년 12월</span>
+              <button id="period-today-btn" class="today-chip hidden" type="button">이번달</button>
+            </div>
+            <button id="period-next" class="stepper-btn" type="button" aria-label="다음 기간">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"></polyline></svg>
+            </button>
+          </div>
+        </div>
+
+        <!-- Hero Summary Card -->
+        <article class="card hero-card">
+          <div class="hero-top-row">
+            <span id="hero-subtitle" class="hero-subtitle">12월 총 카드 지출</span>
+            <span id="hero-tx-count" class="hero-count-pill tabular">0건</span>
+          </div>
+          <div id="hero-amount" class="hero-amount tabular">0원</div>
+          <div id="hero-deltas" class="delta-row"></div>
+          <div id="hero-metrics" class="metrics-grid"></div>
+          <div id="hero-budget-wrap" class="budget-wrap">
+            <div class="budget-header">
+              <span class="budget-title">월간 목표 예산</span>
+              <span id="hero-budget-text" class="budget-text tabular">0원 / 0원</span>
+            </div>
+            <div class="progress-track">
+              <div id="hero-budget-bar" class="progress-fill" style="width: 0%"></div>
+            </div>
+            <div class="budget-footer">
+              <span id="hero-budget-status" class="budget-status"></span>
+              <span id="hero-budget-pct" class="budget-pct tabular">0%</span>
+            </div>
+          </div>
+        </article>
+
+        <!-- Primary Interactive Comparison Chart -->
+        <article class="card chart-card">
+          <div class="card-header">
+            <div>
+              <h2 id="chart1-title" class="card-title">당월 vs 전월 누적 지출</h2>
+              <p id="chart1-subtitle" class="card-subtitle">일별 누적 소비 페이스 비교</p>
+            </div>
+            <div id="chart1-legend" class="chart-legend"></div>
+          </div>
+          <div id="chart1-container" class="chart-box"></div>
+        </article>
+
+        <!-- Secondary Interactive Comparison Chart -->
+        <article class="card chart-card">
+          <div class="card-header">
+            <div>
+              <h2 id="chart2-title" class="card-title">최근 6개월 지출 추이</h2>
+              <p id="chart2-subtitle" class="card-subtitle">막대를 눌러 해당 기간을 살펴보세요</p>
+            </div>
+            <div id="chart2-legend" class="chart-legend"></div>
+          </div>
+          <div id="chart2-container" class="chart-box"></div>
+        </article>
+
+        <!-- Card Company Breakdown -->
+        <article class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">카드사별 사용 비중</h2>
+              <p class="card-subtitle">기간 내 카드사별 누적 지출</p>
+            </div>
+          </div>
+          <div id="card-breakdown" class="breakdown-list"></div>
+        </article>
+
+        <!-- Category Donut + Legend -->
+        <article class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">카테고리별 지출</h2>
+              <p class="card-subtitle">항목을 눌러 세부 내역을 확인하세요</p>
+            </div>
+          </div>
+          <div class="donut-layout">
+            <div id="category-donut" class="donut-box"></div>
+            <div id="category-legend" class="category-legend"></div>
+          </div>
+        </article>
+
+        <!-- Top 5 Merchants -->
+        <article class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">많이 쓴 가맹점 TOP 5</h2>
+              <p class="card-subtitle">가장 많이 결제한 곳</p>
+            </div>
+          </div>
+          <div id="top-merchants" class="merchant-list"></div>
+        </article>
+
+        <!-- Recent 5 Transactions -->
+        <article class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">최근 승인 내역</h2>
+              <p class="card-subtitle">방금 들어온 실시간 카드 결제</p>
+            </div>
+            <button id="view-all-tx-btn" class="text-link-btn" type="button">전체 보기 ›</button>
+          </div>
+          <div id="recent-tx-list" class="recent-tx-list"></div>
+        </article>
+      </section>
+
+      <!-- ================= TAB 2: 내역 (TRANSACTIONS) ================= -->
+      <section id="view-transactions" class="tab-view" aria-label="카드 결제 내역">
+        <div class="tx-toolbar">
+          <div class="search-box">
+            <svg class="search-icon" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="11" cy="11" r="8"></circle>
+              <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+            </svg>
+            <input id="tx-search" class="search-input" type="search" placeholder="가맹점, 카드사, 메모 검색" autocomplete="off" />
+            <button id="tx-search-clear" class="search-clear hidden" type="button" aria-label="검색어 지우기">×</button>
+          </div>
+          <button id="btn-add-tx" class="btn-primary-compact" type="button">+ 수동 입력</button>
+        </div>
+
+        <div class="filter-strip">
+          <button id="tx-scope-toggle" class="filter-chip active" type="button">
+            <span id="tx-scope-label">2026년 12월</span>
+          </button>
+          <select id="tx-filter-card" class="filter-select" aria-label="카드사 필터">
+            <option value="">전체 카드사</option>
+          </select>
+          <select id="tx-filter-category" class="filter-select" aria-label="카테고리 필터">
+            <option value="">전체 카테고리</option>
+          </select>
+          <select id="tx-filter-method" class="filter-select" aria-label="결제수단 필터">
+            <option value="">전체 수단</option>
+            <option value="credit">신용카드</option>
+            <option value="debit">체크카드</option>
+            <option value="cash_receipt">현금영수증</option>
+          </select>
+          <button id="tx-filter-reset" class="filter-chip ghost hidden" type="button">필터 초기화</button>
+        </div>
+
+        <div class="tx-summary-bar">
+          <span id="tx-summary-count" class="tabular">총 0건</span>
+          <span id="tx-summary-sum" class="tx-summary-sum tabular">0원</span>
+        </div>
+
+        <div id="tx-list-container" class="tx-groups"></div>
+
+        <div id="tx-load-more-wrap" class="load-more-wrap hidden">
+          <button id="tx-load-more" class="btn-secondary full-width" type="button">더 보기</button>
+        </div>
+      </section>
+
+      <!-- ================= TAB 3: 연말정산 (KID-FRIENDLY + NEXT-YEAR SIMULATOR) ================= -->
+      <section id="view-tax" class="tab-view" aria-label="연말정산 소득공제">
+        <!-- Top 2-Mode Switcher + Year & Policy Bar -->
+        <div class="tax-top-controls">
+          <div class="segmented-control tax-mode-switch" role="tablist" aria-label="연말정산 보기 모드">
+            <div id="tax-mode-indicator" class="segment-indicator tax-mode-indicator" aria-hidden="true"></div>
+            <button class="segment-btn tax-mode-btn active" type="button" role="tab" aria-selected="true" data-tax-mode="actual">올해 내 현황</button>
+            <button class="segment-btn tax-mode-btn" type="button" role="tab" aria-selected="false" data-tax-mode="simulate">내년 미리 계산</button>
+          </div>
+
+          <div class="policy-bar compact-bar">
+            <div class="policy-bar-left">
+              <select id="tax-year-select" class="tax-year-select tabular" aria-label="귀속 연도 선택">
+                <option value="2024">2024년</option>
+                <option value="2025">2025년</option>
+                <option value="2026" selected>2026년</option>
+                <option value="2027">2027년</option>
+              </select>
+              <span id="tax-policy-source" class="policy-source">법령 기준 적용 중</span>
+            </div>
+            <button id="btn-open-policy-sheet" class="policy-edit-btn" type="button">
+              <span id="tax-policy-badge" class="tabular">2026 정책</span> · 수정
+            </button>
+          </div>
+        </div>
+
+        <!-- ========== MODE A: 올해 내 현황 (ACTUAL SPENDING) ========== -->
+        <div id="tax-pane-actual" class="tax-pane active">
+          <!-- Step 3 Hero: 내가 돌려받는 돈 -->
+          <article class="card tax-hero-card kid-hero">
+            <div class="hero-top-row">
+              <span id="tax-hero-subtitle" class="hero-subtitle">🎁 2026년 지금까지 모은 돌려받을 돈</span>
+              <span id="tax-rate-pill" class="tax-rate-pill tabular">세율 16.5%</span>
+            </div>
+            <div id="tax-refund-amount" class="hero-amount tax-refund-amount tabular">0원</div>
+            <div class="kid-max-line tabular">
+              <span>최대로 받으면 <strong id="tax-max-basic-refund">0원</strong></span>
+              <span class="kid-max-sep">·</span>
+              <span class="kid-max-extra">추가 혜택 포함 최대 <strong id="tax-max-total-refund">0원</strong></span>
+            </div>
+
+            <!-- Visual 2-Stage Gauge -->
+            <div class="kid-gauge-block">
+              <div class="budget-header">
+                <span id="tax-threshold-title" class="budget-title">🏁 1단계: 혜택 시작선 (연봉의 25%)</span>
+                <span id="tax-threshold-badge" class="tax-status-pill tabular">0%</span>
+              </div>
+              <p class="kid-helper-line">이 금액까지는 어떤 카드를 써도 돌려받는 돈이 0원이에요</p>
+              <div class="progress-track thick">
+                <div id="tax-threshold-bar" class="progress-fill" style="width: 0%"></div>
+              </div>
+              <div class="budget-footer">
+                <span id="tax-threshold-detail" class="budget-status tabular">0원 / 0원</span>
+                <span id="tax-threshold-remain" class="budget-pct tabular"></span>
+              </div>
+            </div>
+
+            <div class="kid-gauge-block">
+              <div class="budget-header">
+                <span class="budget-title">🎁 2단계: 돌려받는 돈 채우기</span>
+                <span id="tax-basic-pct" class="budget-pct tabular">0% 채웠어요!</span>
+              </div>
+              <div class="progress-track thick">
+                <div id="tax-basic-bar" class="progress-fill tax-bar-emerald" style="width: 0%"></div>
+              </div>
+              <div class="budget-footer">
+                <span id="tax-refund-fill-detail" class="budget-status tabular">0원 / 0원</span>
+                <span id="tax-remain-potential" class="budget-status tabular"></span>
+              </div>
+            </div>
+
+            <!-- 1-Line Friendly Tip Banner -->
+            <div id="tax-coach-box" class="coach-box kid-tip-box">
+              <div class="coach-head">
+                <span class="coach-tag">💡 지금 가장 쉬운 절세 꿀팁</span>
+                <span id="tax-coach-phase" class="coach-phase-pill">1단계</span>
+              </div>
+              <h3 id="tax-coach-headline" class="coach-headline">소비 내역을 살펴보고 있어요</h3>
+              <p id="tax-coach-detail" class="coach-detail"></p>
+              <div id="tax-coach-targets" class="coach-targets"></div>
+            </div>
+          </article>
+
+          <!-- Friendly Card: 2단계 체크카드가 2배 더 돌려받아요! -->
+          <article class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">2단계: 체크카드가 2배 더 돌려받아요!</h2>
+                <p class="card-subtitle">혜택 시작선을 넘은 뒤, 100만원을 쓸 때마다 돌려받는 예상 금액</p>
+              </div>
+            </div>
+
+            <!-- 3 Big Friendly Mini-Cards -->
+            <div id="tax-friendly-rate-cards" class="kid-rate-grid">
+              <div class="kid-rate-card">
+                <div class="kid-rate-icon">💳</div>
+                <div class="kid-rate-name">신용카드</div>
+                <div id="kid-rate-credit-pct" class="kid-rate-pct tabular">15%</div>
+                <div id="kid-rate-credit-1m" class="kid-rate-1m tabular">100만원 → 약 0원</div>
+              </div>
+              <div class="kid-rate-card best">
+                <span class="kid-best-tag">2배!</span>
+                <div class="kid-rate-icon">🟢</div>
+                <div class="kid-rate-name">체크·현금</div>
+                <div id="kid-rate-debit-pct" class="kid-rate-pct tabular">30%</div>
+                <div id="kid-rate-debit-1m" class="kid-rate-1m tabular">100만원 → 약 0원</div>
+              </div>
+              <div class="kid-rate-card bonus">
+                <div class="kid-rate-icon">🚌</div>
+                <div class="kid-rate-name">교통·시장</div>
+                <div id="kid-rate-transit-pct" class="kid-rate-pct tabular">40%</div>
+                <div id="kid-rate-transit-1m" class="kid-rate-1m tabular">100만원 → 약 0원</div>
+              </div>
+            </div>
+
+            <!-- My Actual Split Bar -->
+            <div class="ratio-bar-wrap" style="margin-top:14px;margin-bottom:0">
+              <div class="ratio-sub-title">올해 내가 쓴 카드 비율</div>
+              <div class="ratio-bar-track">
+                <div id="tax-ratio-credit-seg" class="ratio-seg credit" style="width: 50%"></div>
+                <div id="tax-ratio-debit-seg" class="ratio-seg debit" style="width: 50%"></div>
+              </div>
+              <div class="ratio-legend-grid">
+                <div class="ratio-legend-card">
+                  <div class="ratio-legend-top">
+                    <span class="legend-swatch" style="background:var(--accent)"></span>
+                    <span>신용카드</span>
+                    <strong id="tax-credit-ratio-pct" class="tabular">0%</strong>
+                  </div>
+                  <div id="tax-credit-amount" class="ratio-legend-amt tabular">0원</div>
+                </div>
+                <div class="ratio-legend-card">
+                  <div class="ratio-legend-top">
+                    <span class="legend-swatch" style="background:#00A876"></span>
+                    <span>체크·현금</span>
+                    <strong id="tax-debit-ratio-pct" class="tabular">0%</strong>
+                  </div>
+                  <div id="tax-debit-amount" class="ratio-legend-amt tabular">0원</div>
+                </div>
+              </div>
+              <div id="tax-special-spend-row" class="special-spend-row hidden"></div>
+              <div id="tax-actual-golden-note" class="golden-nudge-banner hidden"></div>
+            </div>
+          </article>
+
+          <!-- Compact Income Setup Card -->
+          <article class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">내 1년 연봉 · 가족 조건</h2>
+                <p class="card-subtitle">연봉과 자녀 수에 맞춰 혜택 시작선과 최대 금액이 달라져요</p>
+              </div>
+            </div>
+
+            <div class="form-group">
+              <div class="label-inline">
+                <label for="tax-input-salary" class="form-label">1년 연봉 (세전, 원)</label>
+                <span id="tax-salary-pretty" class="pretty-amount tabular">6,000만원</span>
+              </div>
+              <input id="tax-input-salary" class="form-input tabular" type="number" inputmode="numeric" step="1000000" min="0" value="60000000" placeholder="60000000" />
+              <div class="preset-chips">
+                <button class="preset-chip tax-salary-preset" type="button" data-salary="40000000">4천만</button>
+                <button class="preset-chip tax-salary-preset" type="button" data-salary="60000000">6천만</button>
+                <button class="preset-chip tax-salary-preset" type="button" data-salary="80000000">8천만</button>
+                <button class="preset-chip tax-salary-preset" type="button" data-salary="100000000">1억</button>
+                <button class="preset-chip tax-salary-preset" type="button" data-salary="120000000">1.2억</button>
+              </div>
+            </div>
+
+            <div class="form-group">
+              <label class="form-label">부양 자녀 수 <span class="optional-tag">(자녀가 있으면 한도가 올라가요)</span></label>
+              <div id="tax-children-group" class="children-segment" role="radiogroup" aria-label="부양 자녀 수">
+                <button class="child-seg-btn active" type="button" data-children="0">없음</button>
+                <button class="child-seg-btn" type="button" data-children="1">1명</button>
+                <button class="child-seg-btn" type="button" data-children="2">2명 이상</button>
+              </div>
+            </div>
+
+            <div class="form-group" style="margin-bottom:0">
+              <div class="label-inline">
+                <label for="tax-input-cash" class="form-label">별도 현금영수증 1년 합계 <span class="optional-tag">(문자 외)</span></label>
+                <span id="tax-cash-pretty" class="pretty-amount tabular">0원</span>
+              </div>
+              <input id="tax-input-cash" class="form-input tabular" type="number" inputmode="numeric" step="100000" min="0" value="0" placeholder="0" />
+            </div>
+          </article>
+
+          <!-- Collapsible Details: Jargon / Detailed Breakdown / Salary Table -->
+          <details class="card tax-details-accordion">
+            <summary class="accordion-summary">
+              <span>📊 자세한 계산 원리 &amp; 연봉별 한도표 보기</span>
+              <span class="accordion-chevron" aria-hidden="true">▾</span>
+            </summary>
+            <div class="accordion-body">
+              <p id="tax-bracket-note" class="tax-bracket-note tabular" style="margin-top:8px">지방소득세 포함 예상 세율 기준</p>
+              <div id="tax-rate-chips" class="rate-chips"></div>
+
+              <div class="detail-mini-stats">
+                <div class="detail-stat-row">
+                  <span>기본 공제 적용액</span>
+                  <strong id="tax-basic-detail" class="tabular">0원 / 0원</strong>
+                </div>
+                <div class="detail-stat-row">
+                  <span>추가 공제 적용액 (교통·시장·문화)</span>
+                  <strong id="tax-extra-detail" class="tabular">0원 / 0원</strong>
+                </div>
+                <div class="detail-stat-row">
+                  <span>총 적용 소득공제</span>
+                  <strong id="tax-applied-deduction-sub" class="tabular">0원</strong>
+                </div>
+              </div>
+
+              <div class="policy-section-title" style="margin-top:14px">연봉 구간별 공제한도 · 최대 환급액</div>
+              <p class="card-subtitle" style="margin-bottom:10px">구간을 누르면 해당 연봉으로 바로 계산해 볼 수 있어요</p>
+              <div class="salary-table-wrap">
+                <table class="salary-table">
+                  <thead>
+                    <tr>
+                      <th>1년 연봉</th>
+                      <th>25% 시작선</th>
+                      <th>공제한도</th>
+                      <th>세율</th>
+                      <th>최대환급</th>
+                    </tr>
+                  </thead>
+                  <tbody id="tax-salary-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+          </details>
+        </div>
+
+        <!-- ========== MODE B: 내년 미리 계산 (NEXT-YEAR SIMULATOR) ========== -->
+        <div id="tax-pane-simulate" class="tax-pane">
+          <!-- Live Simulator Result Card -->
+          <article id="sim-result-card" class="card sim-hero-card">
+            <div class="hero-top-row">
+              <span id="sim-hero-subtitle" class="hero-subtitle">🔮 내년(2027년) 예상 돌려받는 돈</span>
+              <span id="sim-rate-pill" class="tax-rate-pill tabular">세율 16.5%</span>
+            </div>
+            <div id="sim-refund-amount" class="hero-amount tax-refund-amount tabular">0원</div>
+            <div id="sim-refund-sub" class="kid-max-line tabular">최대 환급액을 계산하고 있어요</div>
+
+            <!-- Policy Change Alert Badge (2027 vs 2026 etc.) -->
+            <div id="sim-policy-diff-banner" class="sim-policy-banner hidden"></div>
+
+            <!-- Visual Journey Stacked Bar -->
+            <div class="sim-journey-wrap">
+              <div class="sim-journey-label">
+                <span>내년 총 예상 지출 <strong id="sim-total-spend" class="tabular">0원</strong></span>
+                <span id="sim-threshold-tag" class="tabular">시작선 0원</span>
+              </div>
+              <div class="sim-journey-track">
+                <div id="sim-j-threshold" class="sim-j-seg seg-threshold" style="width: 33%"></div>
+                <div id="sim-j-credit" class="sim-j-seg seg-credit" style="width: 33%"></div>
+                <div id="sim-j-debit" class="sim-j-seg seg-debit" style="width: 34%"></div>
+              </div>
+              <div class="sim-journey-legend">
+                <span><i class="j-dot j-th"></i>시작선(25%)</span>
+                <span><i class="j-dot j-cr"></i>신용 15%</span>
+                <span><i class="j-dot j-db"></i>체크 30%(2배)</span>
+              </div>
+            </div>
+
+            <!-- 3-Way Instant Comparison Mini-Cards -->
+            <div class="sim-compare-3">
+              <div class="sim-cmp-card">
+                <div class="sim-cmp-label">💳 신용만 쓸 때</div>
+                <div id="sim-cmp-all-credit" class="sim-cmp-val tabular">0원</div>
+              </div>
+              <div class="sim-cmp-card current">
+                <div class="sim-cmp-label">🎯 지금 내 설정</div>
+                <div id="sim-cmp-current" class="sim-cmp-val tabular">0원</div>
+              </div>
+              <div class="sim-cmp-card golden">
+                <div class="sim-cmp-label">✨ 황금비율</div>
+                <div id="sim-cmp-golden" class="sim-cmp-val tabular">0원</div>
+                <div id="sim-cmp-golden-gain" class="sim-cmp-gain tabular hidden">+0원</div>
+              </div>
+            </div>
+
+            <!-- Celebratory Golden Ratio Banner -->
+            <div id="sim-golden-banner" class="sim-golden-banner hidden"></div>
+          </article>
+
+          <!-- 2 One-Tap Helper Buttons -->
+          <div class="sim-helper-btns">
+            <button id="btn-sim-load-actual" class="btn-secondary sim-helper-btn" type="button">
+              📥 올해 소비 패턴 불러오기
+            </button>
+            <button id="btn-sim-apply-golden" class="btn-primary sim-helper-btn" type="button">
+              ✨ 최대 환급 황금비율 자동 맞추기
+            </button>
+          </div>
+
+          <!-- Interactive Sliders Card -->
+          <article class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">내년 소비 슬라이더로 미리 계산하기</h2>
+                <p class="card-subtitle">막대를 움직이면 돌려받는 돈이 바로 바뀌어요</p>
+              </div>
+            </div>
+
+            <!-- Slider 1: Expected Salary -->
+            <div class="slider-group">
+              <div class="slider-head">
+                <label for="sim-slider-salary" class="slider-label">💰 내년 예상 1년 연봉</label>
+                <span id="sim-val-salary" class="slider-val-main tabular">6,000만원</span>
+              </div>
+              <input id="sim-slider-salary" class="ios-range" type="range" min="20000000" max="150000000" step="5000000" value="60000000" />
+              <div class="preset-chips">
+                <button class="preset-chip sim-salary-preset" type="button" data-sim-preset-salary="40000000">4천만</button>
+                <button class="preset-chip sim-salary-preset" type="button" data-sim-preset-salary="60000000">6천만</button>
+                <button class="preset-chip sim-salary-preset" type="button" data-sim-preset-salary="80000000">8천만</button>
+                <button class="preset-chip sim-salary-preset" type="button" data-sim-preset-salary="100000000">1억</button>
+              </div>
+            </div>
+
+            <!-- Children Count -->
+            <div class="slider-group">
+              <div class="slider-head">
+                <span class="slider-label">👶 내년 부양 자녀 수</span>
+              </div>
+              <div id="sim-children-group" class="children-segment" role="radiogroup" aria-label="내년 부양 자녀 수">
+                <button class="child-seg-btn active" type="button" data-sim-children="0">없음</button>
+                <button class="child-seg-btn" type="button" data-sim-children="1">1명</button>
+                <button class="child-seg-btn" type="button" data-sim-children="2">2명 이상</button>
+              </div>
+            </div>
+
+            <!-- Slider 2: Monthly Credit Card -->
+            <div class="slider-group">
+              <div class="slider-head">
+                <label for="sim-slider-credit" class="slider-label">💳 한 달 신용카드 지출</label>
+                <div class="slider-val-wrap tabular">
+                  <strong id="sim-val-credit-m" class="slider-val-main">월 120만원</strong>
+                  <span id="sim-val-credit-y" class="slider-val-sub">(1년 총 1,440만원)</span>
+                </div>
+              </div>
+              <input id="sim-slider-credit" class="ios-range" type="range" min="0" max="4000000" step="100000" value="1200000" />
+            </div>
+
+            <!-- Slider 3: Monthly Debit / Cash -->
+            <div class="slider-group">
+              <div class="slider-head">
+                <label for="sim-slider-debit" class="slider-label">🟢 한 달 체크·현금 지출</label>
+                <div class="slider-val-wrap tabular">
+                  <strong id="sim-val-debit-m" class="slider-val-main emerald">월 80만원</strong>
+                  <span id="sim-val-debit-y" class="slider-val-sub">(1년 총 960만원)</span>
+                </div>
+              </div>
+              <input id="sim-slider-debit" class="ios-range emerald" type="range" min="0" max="4000000" step="100000" value="800000" />
+            </div>
+
+            <!-- Collapsible Extra Benefit Sliders -->
+            <details id="sim-extra-details" class="sim-extra-details">
+              <summary class="sim-extra-summary">
+                <span>🚌 추가 혜택 항목 (교통 · 전통시장 · 도서·영화·헬스)</span>
+                <span class="accordion-chevron" aria-hidden="true">▾</span>
+              </summary>
+              <div class="sim-extra-body">
+                <div class="slider-group compact">
+                  <div class="slider-head">
+                    <label for="sim-slider-transit" class="slider-label">🚇 한 달 대중교통</label>
+                    <div class="slider-val-wrap tabular">
+                      <strong id="sim-val-transit-m" class="slider-val-main">월 6만원</strong>
+                      <span id="sim-val-transit-y" class="slider-val-sub">(1년 72만원)</span>
+                    </div>
+                  </div>
+                  <input id="sim-slider-transit" class="ios-range" type="range" min="0" max="500000" step="10000" value="60000" />
+                </div>
+
+                <div class="slider-group compact">
+                  <div class="slider-head">
+                    <label for="sim-slider-market" class="slider-label">🧺 한 달 전통시장</label>
+                    <div class="slider-val-wrap tabular">
+                      <strong id="sim-val-market-m" class="slider-val-main">월 5만원</strong>
+                      <span id="sim-val-market-y" class="slider-val-sub">(1년 60만원)</span>
+                    </div>
+                  </div>
+                  <input id="sim-slider-market" class="ios-range" type="range" min="0" max="500000" step="10000" value="50000" />
+                </div>
+
+                <div class="slider-group compact" style="margin-bottom:0">
+                  <div class="slider-head">
+                    <label for="sim-slider-culture" class="slider-label">🎬 한 달 도서·영화·헬스</label>
+                    <div class="slider-val-wrap tabular">
+                      <strong id="sim-val-culture-m" class="slider-val-main">월 5만원</strong>
+                      <span id="sim-val-culture-y" class="slider-val-sub">(1년 60만원)</span>
+                    </div>
+                  </div>
+                  <input id="sim-slider-culture" class="ios-range" type="range" min="0" max="500000" step="10000" value="50000" />
+                </div>
+              </div>
+            </details>
+          </article>
+
+          <!-- Plain-Korean 3-Step Kid Summary Card -->
+          <article class="card">
+            <h2 class="card-title" style="margin-bottom:10px">한눈에 보는 내 시뮬레이션 3단계</h2>
+            <div id="sim-kid-steps" class="kid-steps-list">
+              <div class="kid-step-item">
+                <span class="kid-step-num">1</span>
+                <span id="sim-kid-step1" class="kid-step-text">계산 중...</span>
+              </div>
+              <div class="kid-step-item">
+                <span class="kid-step-num">2</span>
+                <span id="sim-kid-step2" class="kid-step-text">계산 중...</span>
+              </div>
+              <div class="kid-step-item">
+                <span class="kid-step-num">3</span>
+                <span id="sim-kid-step3" class="kid-step-text">계산 중...</span>
+              </div>
+            </div>
+          </article>
+        </div>
+      </section>
+
+      <!-- ================= TAB 3: 문자 테스트 (SMS SIMULATOR) ================= -->
+      <section id="view-simulator" class="tab-view" aria-label="카드 승인 문자 시뮬레이터">
+        <article class="card sim-intro-card">
+          <div class="sim-intro-head">
+            <span class="sim-badge">실시간 웹훅 테스트</span>
+            <h2 class="card-title">카드 승인 문자 시뮬레이터</h2>
+          </div>
+          <p class="card-subtitle">
+            아이폰 단축어가 서버로 보내는 것과 완전히 동일한 경로(<code>POST /api/sms</code>)로 문자를 전송해 실시간 자동 파싱과 대시보드 반영을 바로 체험해 보세요.
+          </p>
+        </article>
+
+        <article class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">빠른 샘플 문자 선택</h2>
+              <p class="card-subtitle">카드사별 실제 형식 · 할부 · 승인취소</p>
+            </div>
+          </div>
+          <div id="sample-sms-chips" class="sample-chips"></div>
+
+          <div class="form-group">
+            <label for="sms-text" class="form-label">카드 승인 문자 내용</label>
+            <textarea id="sms-text" class="form-textarea" rows="5" placeholder="[Web발신]&#10;신한카드(1234) 승인&#10;홍*동님 12/30 14:25&#10;일시불 6,500원 스타벅스 강남역점"></textarea>
+          </div>
+
+          <div class="form-group">
+            <label for="sms-sender" class="form-label">발신번호 <span class="optional-tag">(선택)</span></label>
+            <input id="sms-sender" class="form-input tabular" type="text" placeholder="예: 1544-7200" />
+          </div>
+
+          <!-- Live Parse Preview Card -->
+          <div id="sms-preview-box" class="sms-preview-box empty">
+            <div class="preview-placeholder">샘플 문자를 고르거나 직접 입력하면 실시간으로 파싱 결과를 미리 보여드려요.</div>
+          </div>
+
+          <div class="sim-actions">
+            <button id="btn-send-sms" class="btn-primary full-width" type="button">
+              승인 문자 수신 시뮬레이션 (즉시 반영)
+            </button>
+            <button id="btn-clear-sms" class="btn-ghost" type="button">입력 지우기</button>
+          </div>
+        </article>
+      </section>
+
+      <!-- ================= TAB 4: 아이폰 연동 (SETUP & SETTINGS) ================= -->
+      <section id="view-setup" class="tab-view" aria-label="아이폰 연동 및 설정">
+        <!-- Always-On & Offline Sync Status Card -->
+        <article id="always-on-card" class="card always-on-card">
+          <div class="always-on-head">
+            <div>
+              <div class="step-badge">상시 실행 · 오프라인 지원</div>
+              <h2 class="card-title">상시 실행 &amp; 어디서나 접속 안내</h2>
+            </div>
+            <button id="btn-sync-now" class="btn-primary-compact" type="button">지금 동기화</button>
+          </div>
+
+          <div class="conn-status-box">
+            <div class="conn-status-row">
+              <span id="conn-status-badge" class="conn-badge online">● 온라인 서버 연결됨</span>
+              <span id="conn-pending-count" class="conn-pending tabular">대기 0건</span>
+            </div>
+            <div id="conn-last-synced" class="conn-meta tabular">마지막 동기화: 확인 중...</div>
+            <p class="conn-desc">
+              Mac이 잠들거나 외부(5G/LTE)에 있어도 앱은 <strong>오프라인 모드로 100% 정상 동작</strong>하며, 입력한 내역은 집 Wi-Fi에 연결되면 자동으로 동기화돼요.
+            </p>
+          </div>
+
+          <div class="always-on-guides">
+            <div class="guide-mini-box">
+              <div class="guide-mini-title">🖥️ Mac 재부팅 후에도 24시간 자동 실행</div>
+              <p class="guide-mini-desc">Mac 터미널에서 한 번만 실행하면 로그인 시 자동 시작·종료 시 자동 복구됩니다.</p>
+              <div class="copy-box compact" style="margin-top:8px">
+                <div class="copy-box-row">
+                  <code id="install-cmd-display" class="copy-code">./scripts/install_service.sh</code>
+                  <button id="btn-copy-install-cmd" class="btn-copy" type="button">복사</button>
+                </div>
+              </div>
+            </div>
+            <div class="guide-mini-box">
+              <div class="guide-mini-title">☁️ 외부(5G/LTE) 24시간 HTTPS 접속</div>
+              <p class="guide-mini-desc">Mac을 꺼둬도 언제 어디서나 문자 자동 수신을 원한다면 포함된 <code>render.yaml</code> · <code>Dockerfile</code>로 Render 무료/상시 호스팅 또는 Cloudflare Tunnel에 바로 배포할 수 있어요.</p>
+            </div>
+          </div>
+        </article>
+
+        <!-- Step 1: Add to Home Screen -->
+        <article class="card">
+          <div class="step-badge">STEP 1</div>
+          <h2 class="card-title">아이폰 홈 화면에 앱으로 추가 (PWA)</h2>
+          <p class="card-subtitle">Safari에서 한 번만 추가하면 일반 아이폰 앱처럼 전체 화면으로 쓸 수 있어요.</p>
+          <div class="pwa-steps">
+            <div class="pwa-step">
+              <div class="pwa-step-num">1</div>
+              <div class="pwa-step-body">
+                <strong>Safari로 접속</strong>
+                <span>아이폰이 Mac과 같은 Wi-Fi에 연결된 상태에서 아래 주소로 접속</span>
+              </div>
+            </div>
+            <div class="pwa-step">
+              <div class="pwa-step-num">2</div>
+              <div class="pwa-step-body">
+                <strong>공유 버튼(□↑) 탭</strong>
+                <span>Safari 하단 가운데 공유 아이콘을 눌러 메뉴 열기</span>
+              </div>
+            </div>
+            <div class="pwa-step">
+              <div class="pwa-step-num">3</div>
+              <div class="pwa-step-body">
+                <strong>"홈 화면에 추가" 선택</strong>
+                <span>오른쪽 상단 '추가'를 누르면 홈 화면에 <strong>카드한눈</strong> 앱 아이콘 완성!</span>
+              </div>
+            </div>
+          </div>
+        </article>
+
+        <!-- Step 2: iOS Shortcuts Automation -->
+        <article class="card">
+          <div class="step-badge accent">STEP 2 · 1분 자동화</div>
+          <h2 class="card-title">카드 승인 문자 자동 수신 (iOS 단축어)</h2>
+          <p class="card-subtitle">카드를 긁고 문자가 오면 손대지 않아도 1초 만에 카드한눈에 자동 기록됩니다.</p>
+
+          <div class="copy-box">
+            <div class="copy-box-head">
+              <div class="copy-box-label" style="margin-bottom:0">내 웹훅 주소 (URL)</div>
+              <span id="cloud-https-badge" class="cloud-badge hidden">☁️ HTTPS 24시간 클라우드</span>
+            </div>
+            <div class="copy-box-row">
+              <code id="webhook-url-display" class="copy-code">http://localhost:8080/api/sms</code>
+              <button id="btn-copy-webhook" class="btn-copy" type="button">복사</button>
+            </div>
+          </div>
+
+          <ol class="shortcut-steps">
+            <li>
+              <span class="s-num">1</span>
+              <div class="s-body">
+                아이폰 기본 <strong>단축어 앱</strong> → 하단 <strong>자동화</strong> 탭 → 우측 상단 <strong>+</strong> → <strong>메시지</strong> 선택
+              </div>
+            </li>
+            <li>
+              <span class="s-num">2</span>
+              <div class="s-body">
+                <strong>메시지 포함 내용</strong>에 <code>원</code> 또는 <code>승인</code> 입력 후, 반드시 <strong>즉시 실행</strong> 선택 <em>(실행 전 묻기 끄기)</em>
+              </div>
+            </li>
+            <li>
+              <span class="s-num">3</span>
+              <div class="s-body">
+                <strong>새로운 빈 자동화</strong> → 동작 추가 → <strong>URL의 콘텐츠 가져오기</strong> 검색 후 추가
+              </div>
+            </li>
+            <li>
+              <span class="s-num">4</span>
+              <div class="s-body">
+                URL 칸에 위의 <strong>웹훅 주소</strong> 붙여넣기 (오른쪽 복사 버튼 활용)
+              </div>
+            </li>
+            <li>
+              <span class="s-num">5</span>
+              <div class="s-body">
+                펼치기(▸) 눌러 <strong>방법: <code>POST</code></strong>, <strong>요청 본문: <code>JSON</code></strong> 설정 후 새 필드 추가:<br />
+                키 <code>text</code> = <strong>단축어 입력</strong> (메시지 내용)<br />
+                <span class="s-tip">보안 토큰 사용 시 헤더에 <code>X-API-Key</code> = 아래 토큰 추가</span>
+              </div>
+            </li>
+          </ol>
+        </article>
+
+        <!-- App PIN Lock Security Card -->
+        <article id="pin-security-card" class="card">
+          <div class="pin-sec-head">
+            <div>
+              <h2 class="card-title">앱 보안 (PIN 잠금)</h2>
+              <p class="card-subtitle">외부 HTTPS(Render 등)에서 내 카드 내역을 나만 볼 수 있게 보호해요</p>
+            </div>
+            <span id="pin-status-badge" class="pin-status-badge off">꺼짐</span>
+          </div>
+
+          <div id="pin-cloud-recommend" class="pin-cloud-notice hidden">
+            ☁️ 외부 24시간 클라우드(HTTPS)에서 실행 중입니다. 내 소비 내역을 보호하려면 PIN 잠금을 켜는 것을 권장해요!
+          </div>
+
+          <div id="pin-actions-off" class="pin-sec-actions">
+            <button id="btn-pin-setup" class="btn-primary full-width" type="button">🔒 PIN 잠금 설정하기 (4~6자리)</button>
+          </div>
+
+          <div id="pin-actions-on" class="pin-sec-actions-on hidden">
+            <button id="btn-pin-change" class="btn-secondary" type="button">PIN 변경</button>
+            <button id="btn-pin-disable" class="btn-danger-soft" type="button">PIN 해제</button>
+            <button id="btn-pin-lock-now" class="btn-primary" type="button">지금 잠그기</button>
+          </div>
+        </article>
+
+        <!-- Step 3: Budget & Security Settings -->
+        <article class="card">
+          <h2 class="card-title">예산 및 보안 설정</h2>
+          <p class="card-subtitle">월간 목표 예산과 웹훅 API 토큰 보안을 관리해요.</p>
+
+          <div class="form-group">
+            <label for="setting-budget" class="form-label">월간 목표 예산 (원)</label>
+            <div class="input-with-btn">
+              <input id="setting-budget" class="form-input tabular" type="number" inputmode="numeric" step="10000" min="0" placeholder="2000000" />
+              <button id="btn-save-budget" class="btn-primary-compact" type="button">저장</button>
+            </div>
+            <div class="preset-chips">
+              <button class="preset-chip" type="button" data-budget="1000000">100만</button>
+              <button class="preset-chip" type="button" data-budget="1500000">150만</button>
+              <button class="preset-chip" type="button" data-budget="2000000">200만</button>
+              <button class="preset-chip" type="button" data-budget="3000000">300만</button>
+              <button class="preset-chip" type="button" data-budget="5000000">500만</button>
+            </div>
+          </div>
+
+          <div class="divider"></div>
+
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-name">웹훅 보안 토큰 검사 (X-API-Key)</div>
+              <div class="setting-desc">켜면 올바른 토큰이 포함된 단축어 요청만 허용합니다.</div>
+            </div>
+            <label class="ios-switch" aria-label="웹훅 보안 토큰 검사 사용">
+              <input id="setting-require-token" type="checkbox" />
+              <span class="ios-slider"></span>
+            </label>
+          </div>
+
+          <div class="copy-box compact">
+            <div class="copy-box-label">X-API-Key 보안 토큰</div>
+            <div class="copy-box-row">
+              <code id="webhook-token-display" class="copy-code">••••••••</code>
+              <button id="btn-copy-token" class="btn-copy" type="button">복사</button>
+            </div>
+          </div>
+        </article>
+
+        <!-- Step 4: Data Management -->
+        <article class="card">
+          <h2 class="card-title">데이터 관리</h2>
+          <p id="data-stats-text" class="card-subtitle tabular">저장된 내역을 불러오는 중...</p>
+          <div class="data-actions">
+            <button id="btn-demo-load" class="btn-secondary full-width" type="button">
+              샘플 데이터 불러오기 (2024~2026)
+            </button>
+            <button id="btn-demo-clear" class="btn-danger-soft full-width" type="button">
+              샘플 데이터 지우기
+            </button>
+            <button id="btn-data-clear-all" class="btn-danger-outline full-width" type="button">
+              전체 데이터 초기화 (실사용 시작)
+            </button>
+          </div>
+        </article>
+      </section>
+    </main>
+
+    <!-- Frosted Glass iOS Bottom Tab Bar (5 Sleek Tabs) -->
+    <nav class="tab-bar" role="tablist" aria-label="주요 메뉴">
+      <button class="tab-item active" type="button" role="tab" aria-selected="true" data-tab="dashboard">
+        <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3" y="3" width="7" height="9" rx="2"></rect>
+          <rect x="14" y="3" width="7" height="5" rx="2"></rect>
+          <rect x="14" y="12" width="7" height="9" rx="2"></rect>
+          <rect x="3" y="16" width="7" height="5" rx="2"></rect>
+        </svg>
+        <span>한눈에</span>
+      </button>
+      <button class="tab-item" type="button" role="tab" aria-selected="false" data-tab="transactions">
+        <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <line x1="8" y1="6" x2="21" y2="6"></line>
+          <line x1="8" y1="12" x2="21" y2="12"></line>
+          <line x1="8" y1="18" x2="21" y2="18"></line>
+          <circle cx="4" cy="6" r="1"></circle>
+          <circle cx="4" cy="12" r="1"></circle>
+          <circle cx="4" cy="18" r="1"></circle>
+        </svg>
+        <span>내역</span>
+      </button>
+      <button class="tab-item" type="button" role="tab" aria-selected="false" data-tab="tax">
+        <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="4" y="2" width="16" height="20" rx="2.5"></rect>
+          <line x1="8" y1="6" x2="16" y2="6"></line>
+          <path d="M8.5 11.5L10 16.5L12 12.5L14 16.5L15.5 11.5"></path>
+          <line x1="7.5" y1="14" x2="16.5" y2="14"></line>
+        </svg>
+        <span>연말정산</span>
+      </button>
+      <button class="tab-item" type="button" role="tab" aria-selected="false" data-tab="simulator">
+        <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
+          <path d="M8 10h8M8 14h5"></path>
+        </svg>
+        <span>문자 테스트</span>
+      </button>
+      <button class="tab-item" type="button" role="tab" aria-selected="false" data-tab="setup">
+        <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="6" y="2" width="12" height="20" rx="3"></rect>
+          <line x1="11" y1="18" x2="13" y2="18"></line>
+        </svg>
+        <span>연동</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- ================= BOTTOM SHEET: ADD / EDIT TRANSACTION ================= -->
+  <div id="tx-modal" class="sheet-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="tx-modal-title">
+    <div class="sheet-backdrop" data-close-modal="tx-modal"></div>
+    <div class="sheet-panel">
+      <div class="sheet-handle" aria-hidden="true"></div>
+      <div class="sheet-header">
+        <h3 id="tx-modal-title" class="sheet-title">결제 내역 수정</h3>
+        <button class="sheet-close" type="button" data-close-modal="tx-modal" aria-label="닫기">×</button>
+      </div>
+      <form id="tx-form" class="sheet-body">
+        <input id="tx-field-id" type="hidden" />
+        <div class="tx-type-toggle" role="radiogroup" aria-label="결제 구분">
+          <button type="button" class="type-btn active" data-tx-type="approval">카드 승인</button>
+          <button type="button" class="type-btn" data-tx-type="cancel">승인 취소</button>
+        </div>
+
+        <div class="form-row-2">
+          <div class="form-group">
+            <label for="tx-field-merchant" class="form-label">가맹점명</label>
+            <input id="tx-field-merchant" class="form-input" type="text" required placeholder="예: 스타벅스" />
+          </div>
+          <div class="form-group">
+            <label for="tx-field-amount" class="form-label">금액 (원)</label>
+            <input id="tx-field-amount" class="form-input tabular" type="number" inputmode="numeric" min="1" required placeholder="6500" />
+          </div>
+        </div>
+
+        <div class="form-row-2">
+          <div class="form-group">
+            <label for="tx-field-card" class="form-label">카드사</label>
+            <select id="tx-field-card" class="form-select"></select>
+          </div>
+          <div class="form-group">
+            <label for="tx-field-category" class="form-label">카테고리</label>
+            <select id="tx-field-category" class="form-select"></select>
+          </div>
+        </div>
+
+        <div class="form-row-2">
+          <div class="form-group">
+            <label for="tx-field-datetime" class="form-label">결제 일시</label>
+            <input id="tx-field-datetime" class="form-input tabular" type="datetime-local" required />
+          </div>
+          <div class="form-group">
+            <label for="tx-field-installment" class="form-label">할부</label>
+            <select id="tx-field-installment" class="form-select">
+              <option value="0">일시불</option>
+              <option value="2">2개월</option>
+              <option value="3">3개월</option>
+              <option value="4">4개월</option>
+              <option value="5">5개월</option>
+              <option value="6">6개월</option>
+              <option value="10">10개월</option>
+              <option value="12">12개월</option>
+              <option value="24">24개월</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="form-row-2">
+          <div class="form-group">
+            <label for="tx-field-method" class="form-label">결제수단</label>
+            <select id="tx-field-method" class="form-select">
+              <option value="credit">신용카드</option>
+              <option value="debit">체크카드</option>
+              <option value="cash_receipt">현금영수증</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="tx-field-special" class="form-label">소득공제 구분</label>
+            <select id="tx-field-special" class="form-select">
+              <option value="none">일반</option>
+              <option value="transit">대중교통</option>
+              <option value="culture">도서·공연·체육</option>
+              <option value="market">전통시장</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="tx-field-memo" class="form-label">메모</label>
+          <input id="tx-field-memo" class="form-input" type="text" placeholder="메모를 남길 수 있어요" />
+        </div>
+
+        <div id="tx-raw-sms-wrap" class="raw-sms-box hidden">
+          <div class="raw-sms-label">원본 수신 문자</div>
+          <pre id="tx-raw-sms-text" class="raw-sms-text"></pre>
+        </div>
+
+        <div class="sheet-actions">
+          <button id="tx-delete-btn" class="btn-danger-soft hidden" type="button">삭제</button>
+          <button id="tx-save-btn" class="btn-primary flex-1" type="submit">저장하기</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ================= BOTTOM SHEET: TAX POLICY EDITOR & SYNC ================= -->
+  <div id="tax-policy-modal" class="sheet-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="policy-modal-title">
+    <div class="sheet-backdrop" data-close-modal="tax-policy-modal"></div>
+    <div class="sheet-panel policy-sheet">
+      <div class="sheet-handle" aria-hidden="true"></div>
+      <div class="sheet-header">
+        <div>
+          <h3 id="policy-modal-title" class="sheet-title">2026년 연말정산 정책 편집</h3>
+          <div id="policy-modal-meta" class="policy-modal-meta tabular"></div>
+        </div>
+        <button class="sheet-close" type="button" data-close-modal="tax-policy-modal" aria-label="닫기">×</button>
+      </div>
+
+      <form id="policy-form" class="sheet-body">
+        <div class="policy-section-title">공제율 및 문턱 (%)</div>
+        <div class="form-row-2">
+          <div class="form-group">
+            <label for="pol-min-spend" class="form-label">최저사용 문턱 (%)</label>
+            <input id="pol-min-spend" class="form-input tabular" type="number" step="0.5" min="0" max="100" required />
+          </div>
+          <div class="form-group">
+            <label for="pol-culture-cap" class="form-label">문화비 급여상한 (원)</label>
+            <input id="pol-culture-cap" class="form-input tabular" type="number" step="1000000" min="0" required />
+          </div>
+        </div>
+        <div class="form-row-3">
+          <div class="form-group">
+            <label for="pol-rate-credit" class="form-label">신용 (%)</label>
+            <input id="pol-rate-credit" class="form-input tabular" type="number" step="1" min="0" max="100" required />
+          </div>
+          <div class="form-group">
+            <label for="pol-rate-debit" class="form-label">체크 (%)</label>
+            <input id="pol-rate-debit" class="form-input tabular" type="number" step="1" min="0" max="100" required />
+          </div>
+          <div class="form-group">
+            <label for="pol-rate-cash" class="form-label">현금 (%)</label>
+            <input id="pol-rate-cash" class="form-input tabular" type="number" step="1" min="0" max="100" required />
+          </div>
+        </div>
+        <div class="form-row-3">
+          <div class="form-group">
+            <label for="pol-rate-culture" class="form-label">문화 (%)</label>
+            <input id="pol-rate-culture" class="form-input tabular" type="number" step="1" min="0" max="100" required />
+          </div>
+          <div class="form-group">
+            <label for="pol-rate-market" class="form-label">전통시장 (%)</label>
+            <input id="pol-rate-market" class="form-input tabular" type="number" step="1" min="0" max="100" required />
+          </div>
+          <div class="form-group">
+            <label for="pol-rate-transit" class="form-label">대중교통 (%)</label>
+            <input id="pol-rate-transit" class="form-input tabular" type="number" step="1" min="0" max="100" required />
+          </div>
+        </div>
+
+        <div class="policy-section-title">총급여 7,000만원 이하 한도 (원)</div>
+        <div class="form-row-2">
+          <div class="form-group">
+            <label for="pol-u-base" class="form-label">기본한도</label>
+            <input id="pol-u-base" class="form-input tabular" type="number" step="100000" min="0" required />
+          </div>
+          <div class="form-group">
+            <label for="pol-u-extra" class="form-label">추가한도</label>
+            <input id="pol-u-extra" class="form-input tabular" type="number" step="100000" min="0" required />
+          </div>
+        </div>
+        <div class="form-row-2">
+          <div class="form-group">
+            <label for="pol-u-c1" class="form-label">자녀 1명 가산</label>
+            <input id="pol-u-c1" class="form-input tabular" type="number" step="50000" min="0" required />
+          </div>
+          <div class="form-group">
+            <label for="pol-u-c2" class="form-label">자녀 2명+ 가산</label>
+            <input id="pol-u-c2" class="form-input tabular" type="number" step="50000" min="0" required />
+          </div>
+        </div>
+
+        <div class="policy-section-title">총급여 7,000만원 초과 한도 (원)</div>
+        <div class="form-row-2">
+          <div class="form-group">
+            <label for="pol-o-base" class="form-label">기본한도</label>
+            <input id="pol-o-base" class="form-input tabular" type="number" step="100000" min="0" required />
+          </div>
+          <div class="form-group">
+            <label for="pol-o-extra" class="form-label">추가한도</label>
+            <input id="pol-o-extra" class="form-input tabular" type="number" step="100000" min="0" required />
+          </div>
+        </div>
+        <div class="form-row-2">
+          <div class="form-group">
+            <label for="pol-o-c1" class="form-label">자녀 1명 가산</label>
+            <input id="pol-o-c1" class="form-input tabular" type="number" step="50000" min="0" required />
+          </div>
+          <div class="form-group">
+            <label for="pol-o-c2" class="form-label">자녀 2명+ 가산</label>
+            <input id="pol-o-c2" class="form-input tabular" type="number" step="50000" min="0" required />
+          </div>
+        </div>
+
+        <div class="form-row-2">
+          <div class="form-group">
+            <label for="pol-source-name" class="form-label">정책 출처</label>
+            <input id="pol-source-name" class="form-input" type="text" placeholder="예: 2026 세법개정안" />
+          </div>
+          <div class="form-group">
+            <label for="pol-change-note" class="form-label">변경 메모 <span class="optional-tag">(선택)</span></label>
+            <input id="pol-change-note" class="form-input" type="text" placeholder="예: 대중교통 40% 연장 반영" />
+          </div>
+        </div>
+
+        <div class="sheet-actions">
+          <button id="btn-policy-reset" class="btn-secondary" type="button">기본 법령 복원</button>
+          <button id="btn-policy-save" class="btn-primary flex-1" type="submit">즉시 반영 저장</button>
+        </div>
+      </form>
+
+      <div class="divider"></div>
+
+      <!-- Remote Feed / JSON Sync Section -->
+      <div class="policy-sync-section">
+        <div class="policy-section-title">원격 정책 피드 / JSON 즉시 동기화</div>
+        <div class="form-group">
+          <label for="pol-feed-url" class="form-label">원격 정책 JSON URL</label>
+          <div class="input-with-btn">
+            <input id="pol-feed-url" class="form-input" type="url" placeholder="https://example.com/tax_policies.json" />
+            <button id="btn-policy-sync-url" class="btn-primary-compact" type="button">동기화</button>
+          </div>
+        </div>
+        <div class="form-group">
+          <label for="pol-json-paste" class="form-label">또는 정책 JSON 직접 붙여넣기</label>
+          <textarea id="pol-json-paste" class="form-textarea policy-json-input" rows="3" placeholder='{"2026": {"rates": {"credit": 0.20, "transit": 0.40}}}'></textarea>
+          <button id="btn-policy-sync-json" class="btn-secondary full-width" type="button" style="margin-top:8px">JSON 정책 즉시 적용</button>
+        </div>
+      </div>
+
+      <div class="divider"></div>
+
+      <!-- Recent Policy Changelog -->
+      <div class="policy-changelog-wrap">
+        <div class="policy-section-title">최근 정책 변경 이력</div>
+        <ul id="policy-changelog-list" class="policy-changelog-list"></ul>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= BOTTOM SHEET: PIN SECURITY SETTINGS ================= -->
+  <div id="pin-settings-modal" class="sheet-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="pin-settings-title">
+    <div class="sheet-backdrop" data-close-modal="pin-settings-modal"></div>
+    <div class="sheet-panel compact">
+      <div class="sheet-handle" aria-hidden="true"></div>
+      <div class="sheet-header">
+        <h3 id="pin-settings-title" class="sheet-title">PIN 잠금 설정</h3>
+        <button class="sheet-close" type="button" data-close-modal="pin-settings-modal" aria-label="닫기">×</button>
+      </div>
+      <form id="pin-settings-form" class="sheet-body">
+        <p id="pin-settings-desc" class="card-subtitle" style="margin:0 0 14px">4~6자리 숫자로 앱 잠금 비밀번호를 설정합니다.</p>
+        <div id="pin-cur-wrap" class="form-group hidden">
+          <label for="pin-cur-input" class="form-label">현재 PIN 비밀번호</label>
+          <input id="pin-cur-input" class="form-input tabular" type="password" inputmode="numeric" pattern="[0-9]*" minlength="4" maxlength="6" autocomplete="current-password" placeholder="현재 PIN 입력" />
+        </div>
+        <div id="pin-new-wrap" class="form-group">
+          <label for="pin-new-input" class="form-label">새 PIN 비밀번호 (4~6자리 숫자)</label>
+          <input id="pin-new-input" class="form-input tabular" type="password" inputmode="numeric" pattern="[0-9]*" minlength="4" maxlength="6" autocomplete="new-password" placeholder="예: 1234 또는 123456" />
+        </div>
+        <div id="pin-confirm-wrap" class="form-group">
+          <label for="pin-confirm-input" class="form-label">새 PIN 확인</label>
+          <input id="pin-confirm-input" class="form-input tabular" type="password" inputmode="numeric" pattern="[0-9]*" minlength="4" maxlength="6" autocomplete="new-password" placeholder="한 번 더 입력" />
+        </div>
+        <div id="pin-settings-error" class="pin-form-error hidden" role="alert"></div>
+        <div class="sheet-actions">
+          <button class="btn-secondary" type="button" data-close-modal="pin-settings-modal">취소</button>
+          <button id="btn-pin-settings-submit" class="btn-primary flex-1" type="submit">PIN 저장하기</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ================= BOTTOM SHEET: CONFIRM DIALOG ================= -->
+  <div id="confirm-modal" class="sheet-overlay hidden" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title">
+    <div class="sheet-backdrop" data-close-modal="confirm-modal"></div>
+    <div class="sheet-panel compact">
+      <div class="sheet-handle" aria-hidden="true"></div>
+      <div class="confirm-body">
+        <h3 id="confirm-title" class="confirm-title">확인</h3>
+        <p id="confirm-desc" class="confirm-desc"></p>
+        <div class="sheet-actions">
+          <button id="confirm-cancel" class="btn-secondary flex-1" type="button" data-close-modal="confirm-modal">취소</button>
+          <button id="confirm-ok" class="btn-danger flex-1" type="button">진행하기</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/charts.js"></script>
+  <script src="/offline_engine.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>

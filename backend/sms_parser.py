@@ -1,0 +1,1842 @@
+"""Korean credit/check card approval & cancellation SMS parser.
+
+Python 3.11 standard library only. Supports major Korean card issuers,
+sender-number inference, approvals, cancellations, installments, accumulated
+spending, overseas currencies, auto-categorization, and deduplication hashing.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import re
+from datetime import datetime
+from typing import Any
+
+CATEGORIES: list[str] = [
+    "식비",
+    "카페/간식",
+    "교통/주유",
+    "쇼핑",
+    "마트/편의점",
+    "의료/건강",
+    "문화/여가",
+    "구독/통신",
+    "여행/숙박",
+    "기타",
+]
+
+CARD_COMPANIES: list[str] = [
+    "신한카드",
+    "삼성카드",
+    "현대카드",
+    "KB국민카드",
+    "우리카드",
+    "하나카드",
+    "롯데카드",
+    "NH농협카드",
+    "BC카드",
+    "카카오뱅크",
+    "토스뱅크",
+    "IBK기업은행",
+    "씨티카드",
+    "기타카드",
+]
+
+PAYMENT_METHODS: list[str] = ["credit", "debit", "cash_receipt"]
+
+TAX_SPECIAL_TYPES: list[str] = ["none", "transit", "culture", "market"]
+
+# Approximate KRW exchange rates used only when an overseas SMS omits a KRW amount.
+APPROX_KRW_RATES: dict[str, float] = {
+    "USD": 1380.0,
+    "EUR": 1500.0,
+    "JPY": 9.2,
+    "GBP": 1750.0,
+    "CNY": 190.0,
+    "AUD": 900.0,
+    "CAD": 1000.0,
+    "SGD": 1020.0,
+    "HKD": 177.0,
+    "TWD": 43.0,
+    "THB": 40.0,
+    "VND": 0.055,
+    "CHF": 1550.0,
+}
+
+# Official Korean card issuer customer-center SMS sender numbers (digits only).
+SENDER_TO_CARD_COMPANY: dict[str, str] = {
+    "15447200": "신한카드",
+    "15447000": "신한카드",
+    "15447070": "신한카드",
+    "15447300": "신한카드",
+    "15888700": "삼성카드",
+    "15888900": "삼성카드",
+    "15888188": "삼성카드",
+    "15776200": "현대카드",
+    "15776000": "현대카드",
+    "15776100": "현대카드",
+    "15881688": "KB국민카드",
+    "16449999": "KB국민카드",
+    "15889999": "KB국민카드",
+    "15889955": "우리카드",
+    "15999955": "우리카드",
+    "15885000": "우리카드",
+    "18001111": "하나카드",
+    "15991111": "하나카드",
+    "15888100": "롯데카드",
+    "15778100": "롯데카드",
+    "16444000": "NH농협카드",
+    "15881600": "NH농협카드",
+    "16613000": "NH농협카드",
+    "15884000": "BC카드",
+    "15664000": "BC카드",
+    "15993333": "카카오뱅크",
+    "16617654": "토스뱅크",
+    "15662566": "IBK기업은행",
+    "15882588": "IBK기업은행",
+    "15661000": "씨티카드",
+    "15887000": "씨티카드",
+}
+
+# Realistic Korean card SMS samples used by `/api/meta` and frontend simulator.
+SAMPLE_SMS_LIST: list[dict[str, str]] = [
+    {
+        "label": "신한카드 · 스타벅스 (일시불)",
+        "card_company": "신한카드",
+        "sender": "1544-7200",
+        "text": (
+            "[Web발신]\n"
+            "신한카드승인 홍*동(1234) 12/28 09:15\n"
+            "6,500원 일시불\n"
+            "스타벅스코리아\n"
+            "누적 342,500원"
+        ),
+    },
+    {
+        "label": "삼성카드 · 쿠팡 (3개월 할부)",
+        "card_company": "삼성카드",
+        "sender": "1588-8700",
+        "text": (
+            "[Web발신]\n"
+            "삼성카드승인 홍*동\n"
+            "5*6*\n"
+            "12/28 19:20\n"
+            "쿠팡(주)\n"
+            "135,900원 3개월\n"
+            "누적1,234,567원"
+        ),
+    },
+    {
+        "label": "현대카드 · 교촌치킨 (일시불)",
+        "card_company": "현대카드",
+        "sender": "1577-6200",
+        "text": (
+            "[Web발신]\n"
+            "현대카드M 승인\n"
+            "홍*동\n"
+            "26,500원 일시불\n"
+            "12/27 20:10\n"
+            "교촌치킨 역삼점\n"
+            "누적 482,000원"
+        ),
+    },
+    {
+        "label": "KB국민카드 · 투썸플레이스 (승인취소)",
+        "card_company": "KB국민카드",
+        "sender": "1588-1688",
+        "text": (
+            "[Web발신]\n"
+            "KB국민카드승인취소\n"
+            "홍*동님\n"
+            "12/27 14:25\n"
+            "11,200원\n"
+            "일시불\n"
+            "투썸플레이스 강남점"
+        ),
+    },
+    {
+        "label": "우리카드 · 배달의민족 (일시불)",
+        "card_company": "우리카드",
+        "sender": "1588-9955",
+        "text": (
+            "[Web발신]\n"
+            "우리(4321)승인\n"
+            "홍*동님\n"
+            "24,800원 일시불\n"
+            "12/26 19:45\n"
+            "배달의민족\n"
+            "누적 310,000원"
+        ),
+    },
+    {
+        "label": "하나카드 · CGV 영화 (일시불)",
+        "card_company": "하나카드",
+        "sender": "1800-1111",
+        "text": (
+            "[Web발신]\n"
+            "하나(2468)승인 홍*동 30,000원 일시불 12/25 18:30 "
+            "CGV용산아이파크몰 누적450,000원"
+        ),
+    },
+    {
+        "label": "롯데카드 · 코레일 KTX (일시불)",
+        "card_company": "롯데카드",
+        "sender": "1588-8100",
+        "text": (
+            "[Web발신]\n"
+            "롯데(7788)승인 홍*동\n"
+            "59,800원 일시불\n"
+            "12/24 08:10\n"
+            "코레일(철도)\n"
+            "누적 620,000원"
+        ),
+    },
+    {
+        "label": "NH농협카드 · GS칼텍스 주유 (일시불)",
+        "card_company": "NH농협카드",
+        "sender": "1644-4000",
+        "text": (
+            "[Web발신]\n"
+            "NH카드승인 홍*동\n"
+            "65,000원 일시불\n"
+            "12/23 17:40\n"
+            "GS칼텍스 서초주유소\n"
+            "누적 298,000원"
+        ),
+    },
+    {
+        "label": "BC카드 · 올리브영 (일시불)",
+        "card_company": "BC카드",
+        "sender": "1588-4000",
+        "text": (
+            "[Web발신]\n"
+            "BC(9012)승인 홍*동\n"
+            "38,400원 일시불\n"
+            "12/22 15:20\n"
+            "올리브영 강남역점\n"
+            "누적 380,000원"
+        ),
+    },
+    {
+        "label": "카카오뱅크 · GS25 편의점 (체크카드)",
+        "card_company": "카카오뱅크",
+        "sender": "1599-3333",
+        "text": (
+            "[Web발신]\n"
+            "카카오뱅크 체크카드 승인\n"
+            "홍*동(1122)\n"
+            "12/21 22:05\n"
+            "7,800원\n"
+            "GS25 역삼타워점"
+        ),
+    },
+    {
+        "label": "토스뱅크 · 네이버페이 (체크카드)",
+        "card_company": "토스뱅크",
+        "sender": "1661-7654",
+        "text": (
+            "[Web발신]\n"
+            "토스뱅크카드 결제\n"
+            "홍*동(9988)\n"
+            "12/20 13:15\n"
+            "42,000원\n"
+            "네이버페이"
+        ),
+    },
+    {
+        "label": "IBK기업은행 · 이마트 장보기 (일시불)",
+        "card_company": "IBK기업은행",
+        "sender": "1566-2566",
+        "text": (
+            "[Web발신]\n"
+            "IBK기업은행(5566)승인 홍*동\n"
+            "87,500원 일시불\n"
+            "12/19 16:30\n"
+            "이마트 역삼점\n"
+            "누적 270,000원"
+        ),
+    },
+    {
+        "label": "씨티카드 · 연세내과의원 (의료)",
+        "card_company": "씨티카드",
+        "sender": "1566-1000",
+        "text": (
+            "[Web발신]\n"
+            "씨티카드승인 홍*동(6677)\n"
+            "18,500원 일시불\n"
+            "12/18 11:20\n"
+            "연세내과의원\n"
+            "누적 512,000원"
+        ),
+    },
+    {
+        "label": "신한카드 · 넷플릭스 해외승인 (USD)",
+        "card_company": "신한카드",
+        "sender": "1544-7200",
+        "text": (
+            "[Web발신]\n"
+            "신한카드해외승인 홍*동(1234) 12/17 04:12\n"
+            "USD 13.50\n"
+            "NETFLIX.COM"
+        ),
+    },
+    {
+        "label": "KB국민체크 · 티머니 대중교통 (체크카드)",
+        "card_company": "KB국민카드",
+        "sender": "1588-1688",
+        "text": (
+            "[Web발신]\n"
+            "KB국민체크(8901)승인\n"
+            "홍*동님\n"
+            "12/28 08:25\n"
+            "54,200원\n"
+            "티머니 후불교통"
+        ),
+    },
+    {
+        "label": "신한카드 · 교보문고 (도서·문화비)",
+        "card_company": "신한카드",
+        "sender": "1544-7200",
+        "text": (
+            "[Web발신]\n"
+            "신한카드승인 홍*동(1234) 12/26 15:40\n"
+            "34,000원 일시불\n"
+            "교보문고 강남점\n"
+            "누적 412,000원"
+        ),
+    },
+    {
+        "label": "현금영수증 · 광장시장 (전통시장)",
+        "card_company": "기타카드",
+        "sender": "126",
+        "text": (
+            "[Web발신]\n"
+            "[국세청] 현금영수증 승인\n"
+            "12/27 13:20\n"
+            "22,000원\n"
+            "광장시장 빈대떡"
+        ),
+    },
+]
+
+# Issuer detection rules: explicit issuer/card prefixes so merchant names like
+# "롯데시네마", "현대백화점", "하나로마트", "우리동네마트" never mis-trigger.
+_ISSUER_TEXT_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    (
+        "신한카드",
+        re.compile(
+            r"(?:신한(?:카드|체크|법인|신용|해외)?(?:\s*[\(\[]?[0-9*]{4}[\)\]]?)?\s*(?:승인|취소|결제|해외|이용)|"
+            r"신한(?:카드|체크|법인)|\[신한\]|신한\([0-9*]{4}\))",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "삼성카드",
+        re.compile(
+            r"(?:삼성(?:카드|체크|법인|신용|해외)?(?:\s*[\(\[]?[0-9*]{4}[\)\]]?)?\s*(?:승인|취소|결제|해외|이용)|"
+            r"삼성(?:카드|체크|법인)|\[삼성\]|삼성\([0-9*]{4}\)|삼성[0-9*]{4}(?:승인|취소|결제))",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "현대카드",
+        re.compile(
+            r"(?:현대카드(?:[A-Za-z0-9+\-]+)?|현대체크|현대법인|\[현대\]|"
+            r"현대\([0-9*]{4}\)|현대(?:[A-Za-z0-9]+)?\s*(?:승인|취소|결제|해외승인))",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "KB국민카드",
+        re.compile(
+            r"(?:KB국민(?:카드|체크|법인)?|국민(?:카드|체크|법인)|KB(?:카드|체크|법인)|"
+            r"\[KB(?:국민)?\]|KB\([0-9*]{4}\)|국민\([0-9*]{4}\))",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "우리카드",
+        re.compile(
+            r"(?:우리(?:카드|체크|BC|법인)|\[우리\]|우리\([0-9*]{4}\)|"
+            r"우리[0-9*]{4}(?:승인|취소|결제)|우리\s*(?:승인|취소|결제|해외승인))",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "하나카드",
+        re.compile(
+            r"(?:하나(?:카드|체크|SK|법인)|\[하나\]|하나\([0-9*]{4}\)|"
+            r"하나[0-9*]{4}(?:승인|취소|결제)|하나\s*(?:승인|취소|결제|해외승인))",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "롯데카드",
+        re.compile(
+            r"(?:롯데(?:카드|체크|법인)|\[롯데\]|롯데\([0-9*]{4}\)|"
+            r"롯데[0-9*]{4}(?:승인|취소|결제)|롯데\s*(?:승인|취소|결제|해외승인))",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "NH농협카드",
+        re.compile(
+            r"(?:NH농협(?:카드|체크|법인)?|농협(?:카드|체크|법인)|NH(?:카드|체크|채움|법인)|"
+            r"\[NH(?:농협)?\]|NH\([0-9*]{4}\)|농협\([0-9*]{4}\))",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "BC카드",
+        re.compile(
+            r"(?:(?:BC|비씨)(?:카드|체크|법인)|\[(?:BC|비씨)\]|(?:BC|비씨)\([0-9*]{4}\)|"
+            r"(?:BC|비씨)[0-9*]{4}(?:승인|취소|결제)|(?:BC|비씨)\s*(?:승인|취소|결제|해외승인))",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "카카오뱅크",
+        re.compile(r"(?:카카오뱅크|\[카뱅\]|카뱅\s*(?:체크|카드|승인|결제))", re.IGNORECASE),
+    ),
+    (
+        "토스뱅크",
+        re.compile(r"(?:토스뱅크(?:카드|체크)?|토스카드|\[토스뱅크\])", re.IGNORECASE),
+    ),
+    (
+        "IBK기업은행",
+        re.compile(
+            r"(?:IBK기업은행|IBK기업|IBK(?:카드|체크|법인)|기업은행(?:카드|체크)|"
+            r"기업(?:카드|체크)|\[IBK\]|IBK\([0-9*]{4}\))",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "씨티카드",
+        re.compile(
+            r"(?:씨티(?:카드|체크|은행|법인)|CITI(?:BANK|CARD)?|\[씨티\]|씨티\([0-9*]{4}\))",
+            re.IGNORECASE,
+        ),
+    ),
+]
+
+# Non-transaction / rejection filters
+_REJECTED_TX_RE = re.compile(
+    r"(?:승인\s*거절|결제\s*거절|거래\s*거절|사용\s*거절|승인\s*실패|결제\s*실패|"
+    r"한도\s*초과|잔액\s*부족|비밀번호\s*오류|유효기간\s*오류|카드\s*정지|분실\s*신고|"
+    r"거절\s*\(|승인불가|결제불가)"
+)
+
+_NON_TX_SPAM_RE = re.compile(
+    r"(?:인증번호|본인확인|본인인증|보안코드|확인코드|\bOTP\b|"
+    r"\(광고\)|\[광고\]|무료수신거부|수신거부\s*080|"
+    r"결제예정금액|청구예정금액|청구금액|이용대금명세서|명세서\s*안내|"
+    r"출금예정|자동이체\s*예정|캐시백\s*이벤트|포인트\s*소멸|연회비\s*청구|"
+    r"카드발급|발급완료|배송안내|수령완료|이벤트\s*안내)"
+)
+
+_CARD_TX_SIGNAL_RE = re.compile(
+    r"(?:승인|결제|취소|일시불|할부|체크|신용|카드|해외이용|해외승인|사용|현금\s*영수증)"
+)
+
+_BANK_TRANSFER_ONLY_RE = re.compile(
+    r"(?:입금|출금|계좌이체|자동이체|송금|이체완료)"
+)
+
+_CANCEL_RE = re.compile(
+    r"(?:승인\s*취소|결제\s*취소|매출\s*취소|부분\s*취소|전체\s*취소|취소\s*승인|"
+    r"거래\s*취소|카드\s*취소|체크\s*취소|해외\s*취소|\[취소\]|"
+    r"(?:^|[\s\)\]0-9가-힣])취소(?=$|[\s\(\[,.:0-9\-]))"
+)
+
+_ACCUMULATED_RE = re.compile(
+    r"(?:당월[ \t]*|(?<![가-힣])월[ \t]*)?누적[ \t]*(?:금액|사용액|이용액)?[ \t]*[:.]?[ \t]*([\d,]+)[ \t]*원?"
+)
+
+_BALANCE_RE = re.compile(
+    r"(?:계좌[ \t]*|출금가능[ \t]*)?잔액[ \t]*[:.]?[ \t]*([\d,]+)[ \t]*원?"
+)
+
+_INSTALLMENT_RE = re.compile(
+    r"(?:\([ \t]*일시불[ \t]*\)|일시불|"
+    r"\(?[ \t]*무이자[ \t]*(\d{1,2})[ \t]*개월(?:[ \t]*할부)?[ \t]*\)?|"
+    r"\(?[ \t]*(\d{1,2})[ \t]*개월(?:[ \t]*(?:무이자|할부))?[ \t]*\)?|"
+    r"\(?[ \t]*할부[ \t]*(\d{1,2})[ \t]*개월?[ \t]*\)?)"
+)
+
+_KRW_AMOUNT_RE = re.compile(
+    r"(?:(?:(?<![가-힣A-Za-z0-9])(-\s*[\d,]+)|([\d,]+))\s*원|"
+    r"(?:(?<![가-힣A-Za-z0-9])-\s*)?(?:KRW|₩)\s*(-\s*[\d,]+|[\d,]+))",
+    re.IGNORECASE,
+)
+
+_FOREIGN_CODE_FIRST_RE = re.compile(
+    r"(?:(?<![가-힣A-Za-z0-9])(-\s*))?\b(USD|EUR|JPY|GBP|CNY|AUD|CAD|SGD|HKD|TWD|THB|VND|CHF)\s*(-?[\d,]+(?:\.\d{1,2})?)\b",
+    re.IGNORECASE,
+)
+
+_FOREIGN_CODE_AFTER_RE = re.compile(
+    r"(?:(?<![가-힣A-Za-z0-9])(-[\d,]+(?:\.\d{1,2})?)|([\d,]+(?:\.\d{1,2})?))\s*(USD|EUR|JPY|GBP|CNY|AUD|CAD|SGD|HKD|TWD|THB|VND|CHF)\b",
+    re.IGNORECASE,
+)
+
+_FOREIGN_SYMBOL_RE = re.compile(
+    r"(?:(?<![가-힣A-Za-z0-9])(-\s*))?(\$|€|¥|£)\s*(-?[\d,]+(?:\.\d{1,2})?)"
+)
+
+_FOREIGN_KO_RE = re.compile(
+    r"(?:(?<![가-힣A-Za-z0-9])(-[\d,]+(?:\.\d{1,2})?)|([\d,]+(?:\.\d{1,2})?))\s*(달러|불|엔|유로|파운드|위안)"
+)
+
+_SYMBOL_TO_CODE = {"$": "USD", "€": "EUR", "¥": "JPY", "£": "GBP"}
+_KO_TO_CODE = {
+    "달러": "USD",
+    "불": "USD",
+    "엔": "JPY",
+    "유로": "EUR",
+    "파운드": "GBP",
+    "위안": "CNY",
+}
+
+# Date/time patterns ordered from most specific to least specific.
+_DT_FULL_RE = re.compile(
+    r"(?<!\d)(20\d{2}|\d{2})\s*[/.\-년]\s*(\d{1,2})\s*[/.\-월]\s*(\d{1,2})일?"
+    r"(?:\s*\([월화수목금토일]\))?\s+(\d{1,2}):(\d{2})(?::(\d{2}))?(?!\d)"
+)
+
+_DT_MD_TIME_RE = re.compile(
+    r"(?<!\d)(\d{1,2})\s*[/.\-월]\s*(\d{1,2})일?(?:\s*\([월화수목금토일]\))?"
+    r"[\s\n]+(\d{1,2}):(\d{2})(?::(\d{2}))?(?!\d)"
+)
+
+_DT_FULL_DATE_ONLY_RE = re.compile(
+    r"(?<!\d)(20\d{2})\s*[/.\-년]\s*(\d{1,2})\s*[/.\-월]\s*(\d{1,2})일?(?!\d)"
+)
+
+_DT_MD_ONLY_RE = re.compile(
+    r"(?<!\d)(0?[1-9]|1[0-2])\s*[/월]\s*(0?[1-9]|[12]\d|3[01])일?(?!\d)"
+)
+
+# Category rules: ordered carefully so specific compounds win over generic stems
+# (e.g., 쿠팡이츠 -> 식비 before 쿠팡 -> 쇼핑; GS칼텍스 -> 교통/주유 before GS25 -> 마트/편의점;
+# 롯데시네마 -> 문화/여가 before 롯데마트 -> 마트/편의점 before 롯데백화점 -> 쇼핑).
+_CATEGORY_RULES: list[tuple[str, tuple[str, ...]]] = [
+    # 1. Compound / disambiguation rules first
+    (
+        "식비",
+        (
+            "쿠팡이츠",
+            "배달의민족",
+            "우아한형제들",
+            "배민",
+            "요기요",
+            "땡겨요",
+            "먹깨비",
+            "롯데리아",
+            "노브랜드버거",
+        ),
+    ),
+    (
+        "구독/통신",
+        (
+            "쿠팡와우",
+            "로켓와우",
+            "네이버플러스",
+            "애플뮤직",
+            "apple.com/bill",
+            "apple music",
+            "icloud",
+        ),
+    ),
+    (
+        "교통/주유",
+        (
+            "gs칼텍스",
+            "sk에너지",
+            "sk주유소",
+            "s-oil",
+            "에쓰오일",
+            "현대오일뱅크",
+            "알뜰주유소",
+            "카카오t",
+            "카카오택시",
+            "카카오모빌리티",
+        ),
+    ),
+    (
+        "문화/여가",
+        (
+            "롯데시네마",
+            "롯데월드",
+            "네이버웹툰",
+            "카카오웹툰",
+            "카카오페이지",
+            "멜론티켓",
+            "예스24",
+            "yes24",
+            "인터파크티켓",
+        ),
+    ),
+    (
+        "여행/숙박",
+        (
+            "롯데호텔",
+            "롯데면세",
+            "신라면세",
+            "신세계면세",
+            "현대면세",
+            "대한항공",
+            "아시아나",
+            "제주항공",
+            "진에어",
+            "티웨이",
+            "에어부산",
+            "에어서울",
+            "이스타항공",
+        ),
+    ),
+    (
+        "마트/편의점",
+        (
+            "이마트24",
+            "이마트",
+            "emart",
+            "롯데마트",
+            "롯데슈퍼",
+            "gs25",
+            "gs더프레시",
+            "세븐일레븐",
+            "7-eleven",
+            "하나로마트",
+            "농협하나로",
+            "홈플러스",
+            "코스트코",
+            "트레이더스",
+            "노브랜드",
+            "다이소",
+            "daiso",
+            "마켓컬리",
+            "오아시스마켓",
+            "미니스톱",
+            "스토리웨이",
+        ),
+    ),
+    (
+        "쇼핑",
+        (
+            "애플스토어",
+            "apple store",
+            "현대백화점",
+            "롯데백화점",
+            "신세계백화점",
+            "올리브영",
+            "네이버페이",
+            "네이버쇼핑",
+            "스마트스토어",
+            "카카오선물",
+            "카카오쇼핑",
+        ),
+    ),
+    # 2. General category rules
+    (
+        "구독/통신",
+        (
+            "넷플릭스",
+            "netflix",
+            "유튜브",
+            "youtube",
+            "스포티파이",
+            "spotify",
+            "애플",
+            "apple.com",
+            "멜론",
+            "melon",
+            "지니뮤직",
+            "웨이브",
+            "wavve",
+            "티빙",
+            "tving",
+            "왓챠",
+            "watcha",
+            "디즈니플러스",
+            "disney",
+            "openai",
+            "chatgpt",
+            "claude",
+            "anthropic",
+            "구글원",
+            "google one",
+            "노션",
+            "notion",
+            "어도비",
+            "adobe",
+            "마이크로소프트",
+            "microsoft",
+            "sk텔레콤",
+            "케이티",
+            "lg유플러스",
+            "lgu+",
+            "알뜰폰",
+            "통신요금",
+            "휴대폰요금",
+            "인터넷요금",
+            "밀리의서재",
+            "리디셀렉트",
+        ),
+    ),
+    (
+        "여행/숙박",
+        (
+            "야놀자",
+            "여기어때",
+            "에어비앤비",
+            "airbnb",
+            "아고다",
+            "agoda",
+            "부킹닷컴",
+            "booking.com",
+            "호텔스닷컴",
+            "익스피디아",
+            "트립닷컴",
+            "트리바고",
+            "면세점",
+            "호텔",
+            "hotel",
+            "리조트",
+            "펜션",
+            "모텔",
+            "게스트하우스",
+            "풀빌라",
+            "글램핑",
+            "캠핑장",
+            "하나투어",
+            "모두투어",
+            "마이리얼트립",
+            "클룩",
+            "klook",
+            "항공",
+            "airlines",
+            "korean air",
+        ),
+    ),
+    (
+        "교통/주유",
+        (
+            "티머니",
+            "tmoney",
+            "코레일",
+            "korail",
+            "고속버스",
+            "시외버스",
+            "버스",
+            "지하철",
+            "서울교통공사",
+            "철도",
+            "대중교통",
+            "후불교통",
+            "교통카드",
+            "교통요금",
+            "택시",
+            "우버",
+            "uber",
+            "타다",
+            "쏘카",
+            "그린카",
+            "주유소",
+            "충전소",
+            "전기차충전",
+            "하이패스",
+            "한국도로공사",
+            "통행료",
+            "주차장",
+            "아이파킹",
+            "따릉이",
+            "킥고잉",
+            "지쿠터",
+        ),
+    ),
+    (
+        "의료/건강",
+        (
+            "병원",
+            "의원",
+            "클리닉",
+            "치과",
+            "한의원",
+            "내과",
+            "외과",
+            "피부과",
+            "안과",
+            "이비인후과",
+            "정형외과",
+            "산부인과",
+            "소아과",
+            "정신건강",
+            "성형외과",
+            "약국",
+            "보건소",
+            "건강검진",
+            "물리치료",
+            "도수치료",
+            "헬스장",
+            "피트니스",
+            "필라테스",
+            "요가",
+            "크로스핏",
+            "스포츠센터",
+            "수영장",
+            "헬스",
+            "스포애니",
+            "체육시설",
+        ),
+    ),
+    (
+        "문화/여가",
+        (
+            "cgv",
+            "메가박스",
+            "영화관",
+            "시네마",
+            "교보문고",
+            "영풍문고",
+            "알라딘",
+            "인터파크",
+            "티켓링크",
+            "공연",
+            "뮤지컬",
+            "전시회",
+            "미술관",
+            "박물관",
+            "에버랜드",
+            "서울랜드",
+            "아쿠아리움",
+            "워터파크",
+            "스키장",
+            "골프",
+            "볼링",
+            "당구",
+            "노래방",
+            "pc방",
+            "피시방",
+            "방탈출",
+            "보드게임",
+            "만화카페",
+            "스팀",
+            "steam",
+            "닌텐도",
+            "플레이스테이션",
+            "넥슨",
+            "라이엇",
+        ),
+    ),
+    (
+        "카페/간식",
+        (
+            "스타벅스",
+            "starbucks",
+            "투썸",
+            "메가커피",
+            "메가mgc",
+            "이디야",
+            "ediya",
+            "컴포즈",
+            "빽다방",
+            "할리스",
+            "파스쿠찌",
+            "엔제리너스",
+            "탐앤탐스",
+            "커피빈",
+            "폴바셋",
+            "블루보틀",
+            "더벤티",
+            "매머드커피",
+            "바나프레소",
+            "감성커피",
+            "공차",
+            "아마스빈",
+            "팔공티",
+            "카페",
+            "커피",
+            "coffee",
+            "cafe",
+            "베이커리",
+            "파리바게뜨",
+            "파리크라상",
+            "뚜레쥬르",
+            "성심당",
+            "노티드",
+            "런던베이글",
+            "던킨",
+            "크리스피크림",
+            "배스킨라빈스",
+            "베스킨라빈스",
+            "설빙",
+            "디저트",
+            "마카롱",
+            "도넛",
+            "와플",
+            "탕후루",
+            "아이스크림",
+            "케이크",
+            "젤라또",
+            "브런치",
+        ),
+    ),
+    (
+        "마트/편의점",
+        (
+            "편의점",
+            "마트",
+            "슈퍼마켓",
+            "슈퍼",
+            "식자재",
+            "정육점",
+            "청과",
+            "반찬가게",
+            "컬리",
+            "킴스클럽",
+            "costco",
+            "ssg닷컴",
+        ),
+    ),
+    (
+        "식비",
+        (
+            "김밥천국",
+            "김가네",
+            "본죽",
+            "한솥",
+            "맘스터치",
+            "맥도날드",
+            "mcdonald",
+            "버거킹",
+            "burger king",
+            "kfc",
+            "서브웨이",
+            "써브웨이",
+            "subway",
+            "쉐이크쉑",
+            "파이브가이즈",
+            "프랭크버거",
+            "교촌치킨",
+            "bhc",
+            "bbq",
+            "굽네치킨",
+            "푸라닭",
+            "네네치킨",
+            "처갓집",
+            "치킨",
+            "도미노피자",
+            "피자헛",
+            "미스터피자",
+            "파파존스",
+            "피자",
+            "아웃백",
+            "빕스",
+            "애슐리",
+            "매드포갈릭",
+            "엽기떡볶이",
+            "신전떡볶이",
+            "떡볶이",
+            "분식",
+            "국밥",
+            "순대국",
+            "해장국",
+            "설렁탕",
+            "곰탕",
+            "감자탕",
+            "찌개",
+            "백반",
+            "한정식",
+            "삼겹살",
+            "갈비",
+            "고깃집",
+            "한우",
+            "곱창",
+            "막창",
+            "족발",
+            "보쌈",
+            "냉면",
+            "칼국수",
+            "수제비",
+            "라면",
+            "돈까스",
+            "돈가스",
+            "초밥",
+            "스시",
+            "라멘",
+            "우동",
+            "규동",
+            "일식",
+            "중식",
+            "짜장면",
+            "짬뽕",
+            "마라탕",
+            "양꼬치",
+            "훠궈",
+            "쌀국수",
+            "파스타",
+            "스테이크",
+            "샤브샤브",
+            "뷔페",
+            "포케",
+            "샐러드",
+            "식당",
+            "음식점",
+            "한식",
+            "포차",
+            "호프",
+            "이자카야",
+            "맥주",
+            "술집",
+            "와인바",
+            "푸드코트",
+            "구내식당",
+            "버거",
+            "국수",
+            "김밥",
+            "만두",
+            "빈대떡",
+            "회관",
+        ),
+    ),
+    (
+        "쇼핑",
+        (
+            "쿠팡",
+            "coupang",
+            "무신사",
+            "29cm",
+            "지그재그",
+            "에이블리",
+            "브랜디",
+            "지마켓",
+            "gmarket",
+            "옥션",
+            "11번가",
+            "위메프",
+            "티몬",
+            "알리익스프레스",
+            "aliexpress",
+            "테무",
+            "temu",
+            "아마존",
+            "amazon",
+            "오늘의집",
+            "이케아",
+            "ikea",
+            "하이마트",
+            "전자랜드",
+            "삼성스토어",
+            "삼성디지털프라자",
+            "lg베스트샵",
+            "프리스비",
+            "갤러리아",
+            "ak플라자",
+            "백화점",
+            "아울렛",
+            "스타필드",
+            "유니클로",
+            "uniqlo",
+            "자라",
+            "zara",
+            "h&m",
+            "스파오",
+            "탑텐",
+            "에잇세컨즈",
+            "나이키",
+            "nike",
+            "아디다스",
+            "adidas",
+            "뉴발란스",
+            "데카트론",
+            "아모레퍼시픽",
+            "이니스프리",
+            "세포라",
+            "아트박스",
+            "문구",
+            "의류",
+            "패션",
+            "화장품",
+            "스토어",
+            "쇼핑몰",
+            "몰",
+        ),
+    ),
+]
+
+# Short ASCII keywords that require letter-boundary matching to avoid false positives
+# (e.g., "CU" shouldn't match "SECURITY", "KT" shouldn't match "MARKET").
+_BOUNDARY_CATEGORY_RULES: list[tuple[str, re.Pattern[str]]] = [
+    ("마트/편의점", re.compile(r"(?<![a-z])cu(?![a-z])", re.IGNORECASE)),
+    ("구독/통신", re.compile(r"(?<![a-z])(?:skt|kt|flo)(?![a-z])", re.IGNORECASE)),
+    ("교통/주유", re.compile(r"(?<![a-z])(?:ktx|srt)(?![a-z])", re.IGNORECASE)),
+]
+
+# Payment method detection patterns (for Year-End Tax Deduction)
+_CASH_RECEIPT_RE = re.compile(r"현금\s*영수증")
+_EXPLICIT_CREDIT_RE = re.compile(r"(?:신용\s*카드|신용\s*승인|신용\s*결제|신용\s*취소|신용\s*\(|(?:^|[\s\[\(])신용(?=$|[\s\]\),]))")
+_DEBIT_KEYWORD_RE = re.compile(
+    r"(?:체크\s*카드|직불\s*카드?|선불\s*카드?|"
+    r"(?:신한|삼성|현대|KB국민|국민|KB|우리|하나|롯데|NH농협|농협|NH|BC|비씨|IBK기업은행|IBK|씨티|수협|신협|새마을|우체국|카카오뱅크|토스뱅크)\s*체크|"
+    r"체크\s*(?:\([0-9*]{4}\)|승인|결제|취소|이용)|"
+    r"(?:^|[\s\[\(])체크(?!인|아웃)(?=$|[\s\]\),0-9]))",
+    re.IGNORECASE,
+)
+_DEBIT_DEFAULT_ISSUERS = frozenset({"카카오뱅크", "토스뱅크"})
+
+# Tax special deduction classification (transit / culture / market)
+_TRANSIT_EXCLUDE_RE = re.compile(
+    r"(?:택시|카카오\s*t|카카오모빌리티|우버|uber|타다|"
+    r"주유소|gs칼텍스|sk에너지|s-oil|에쓰오일|현대오일뱅크|충전소|"
+    r"하이패스|한국도로공사|통행료|주차장|아이파킹|쏘카|그린카|항공|airlines)",
+    re.IGNORECASE,
+)
+_TRANSIT_KEYWORDS: tuple[str, ...] = (
+    "티머니",
+    "tmoney",
+    "교통카드",
+    "후불교통",
+    "코레일",
+    "korail",
+    "지하철",
+    "버스",
+    "서울교통공사",
+    "부산교통공사",
+    "대구교통공사",
+    "인천교통공사",
+    "대전교통공사",
+    "광주교통공사",
+    "철도",
+    "신분당선",
+    "대중교통",
+    "캐시비",
+    "이즐",
+    "레일플러스",
+    "교통요금",
+)
+_TRANSIT_BOUNDARY_RE = re.compile(r"(?<![a-z])(?:srt|ktx|gtx)(?![a-z])", re.IGNORECASE)
+
+_CULTURE_KEYWORDS: tuple[str, ...] = (
+    "교보문고",
+    "예스24",
+    "yes24",
+    "알라딘",
+    "영풍문고",
+    "반디앤루니스",
+    "서점",
+    "문고",
+    "cgv",
+    "롯데시네마",
+    "메가박스",
+    "영화관",
+    "시네마",
+    "인터파크티켓",
+    "인터파크 티켓",
+    "티켓링크",
+    "멜론티켓",
+    "박물관",
+    "미술관",
+    "공연",
+    "뮤지컬",
+    "연극",
+    "콘서트",
+    "전시회",
+    "예술의전당",
+    "세종문화회관",
+    "헬스",
+    "피트니스",
+    "필라테스",
+    "수영장",
+    "스포애니",
+    "체육시설",
+    "스포츠센터",
+    "크로스핏",
+    "요가",
+)
+
+_MARKET_KEYWORDS: tuple[str, ...] = (
+    "전통시장",
+    "재래시장",
+    "광장시장",
+    "망원시장",
+    "남대문시장",
+    "동대문시장",
+    "통인시장",
+    "경동시장",
+    "모란시장",
+    "서문시장",
+    "국제시장",
+    "자갈치시장",
+    "부평깡통시장",
+    "동문시장",
+    "올레시장",
+    "속초중앙시장",
+    "전주남부시장",
+)
+
+
+def detect_payment_method(text: str, card_company: str = "") -> str:
+    """Detect payment method ('credit' | 'debit' | 'cash_receipt') from SMS & issuer."""
+    body = text if isinstance(text, str) else ""
+    issuer = (card_company or "").strip() if isinstance(card_company, str) else ""
+
+    if _CASH_RECEIPT_RE.search(body):
+        return "cash_receipt"
+
+    if _DEBIT_KEYWORD_RE.search(body):
+        return "debit"
+
+    if issuer in _DEBIT_DEFAULT_ISSUERS and not _EXPLICIT_CREDIT_RE.search(body):
+        return "debit"
+
+    return "credit"
+
+
+def classify_tax_special_type(merchant: str, category: str = "") -> str:
+    """Classify merchant into Korean Year-End Tax special deduction type.
+
+    Returns one of: 'transit', 'culture', 'market', 'none'.
+    """
+    _ = category  # Reserved for future category-aware heuristics
+    if not merchant or not isinstance(merchant, str):
+        return "none"
+
+    normalized = re.sub(r"\s+", " ", merchant.strip()).lower()
+    compact = normalized.replace(" ", "")
+    if not normalized:
+        return "none"
+
+    # 1. Traditional markets (guard against '온누리약국' pharmacy franchise)
+    for kw in _MARKET_KEYWORDS:
+        if kw in normalized or kw in compact:
+            return "market"
+    if "온누리" in compact and "약국" not in compact:
+        return "market"
+
+    # 2. Public transit (explicitly excluding taxi, gas stations, tolls, parking, flights)
+    if not _TRANSIT_EXCLUDE_RE.search(normalized):
+        for kw in _TRANSIT_KEYWORDS:
+            if kw in normalized or kw.replace(" ", "") in compact:
+                return "transit"
+        if _TRANSIT_BOUNDARY_RE.search(normalized):
+            return "transit"
+
+    # 3. Culture / books / performance / cinema / museum / gym & sports facilities
+    for kw in _CULTURE_KEYWORDS:
+        if kw in normalized or kw.replace(" ", "") in compact:
+            return "culture"
+
+    return "none"
+
+
+def classify_category(merchant: str) -> str:
+    """Classify a Korean/English merchant name into one of CATEGORIES."""
+    if not merchant or not isinstance(merchant, str):
+        return "기타"
+
+    normalized = re.sub(r"\s+", " ", merchant.strip()).lower()
+    compact = normalized.replace(" ", "")
+    if not normalized:
+        return "기타"
+
+    for category, keywords in _CATEGORY_RULES:
+        for kw in keywords:
+            if kw in normalized or kw.replace(" ", "") in compact:
+                return category
+
+    for category, pattern in _BOUNDARY_CATEGORY_RULES:
+        if pattern.search(normalized):
+            return category
+
+    return "기타"
+
+
+def _normalize_sender_digits(sender: str) -> str:
+    digits = re.sub(r"\D", "", sender or "")
+    if digits.startswith("82") and len(digits) >= 10:
+        digits = digits[2:]
+    return digits
+
+
+def _detect_card_company(text: str, sender: str) -> tuple[str, bool]:
+    """Return (card_company, matched_known), preferring the earliest match in text."""
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    header_chunk = "\n".join(lines[:2]) if lines else text
+
+    best_company: str | None = None
+    best_pos: int | None = None
+    for company, pattern in _ISSUER_TEXT_PATTERNS:
+        m = pattern.search(header_chunk)
+        if m and (best_pos is None or m.start() < best_pos):
+            best_pos = m.start()
+            best_company = company
+    if best_company is not None:
+        return best_company, True
+
+    for company, pattern in _ISSUER_TEXT_PATTERNS:
+        m = pattern.search(text)
+        if m and (best_pos is None or m.start() < best_pos):
+            best_pos = m.start()
+            best_company = company
+    if best_company is not None:
+        return best_company, True
+
+    sender_digits = _normalize_sender_digits(sender)
+    if sender_digits in SENDER_TO_CARD_COMPANY:
+        return SENDER_TO_CARD_COMPANY[sender_digits], True
+
+    # Also check suffix match for prefixed/internationalized sender numbers.
+    for num, company in SENDER_TO_CARD_COMPANY.items():
+        if sender_digits.endswith(num):
+            return company, True
+
+    return "기타카드", False
+
+
+def _is_valid_last4(token: str) -> bool:
+    if len(token) != 4:
+        return False
+    digit_count = sum(ch.isdigit() for ch in token)
+    return digit_count >= 2 and all(ch.isdigit() or ch == "*" for ch in token)
+
+
+def _extract_card_last4(text: str) -> str | None:
+    # 1. Explicit label like 카드번호 1234 / ****-1234
+    m = re.search(
+        r"카드번호\s*[:.]?\s*(?:[0-9*]{4}-){0,3}([0-9*]{4})",
+        text,
+    )
+    if m and _is_valid_last4(m.group(1)):
+        return m.group(1)
+
+    # 2. Masked full card number like ****-****-****-1234 or ****1234
+    m = re.search(r"\*{4,}-?([0-9]{4})(?!\d)", text)
+    if m and _is_valid_last4(m.group(1)):
+        return m.group(1)
+
+    # 3. Parenthesized 4-char digits/stars: 신한(1234), 홍*동(1234), 체크(8901), (5*6*)
+    for m in re.finditer(r"\(([0-9*]{4})\)", text):
+        cand = m.group(1)
+        if _is_valid_last4(cand):
+            return cand
+
+    # 4. Attached directly to issuer/card token: 삼성5678승인, 신한1234, 삼성카드 5*6*
+    m = re.search(
+        r"(?:신한|삼성|현대|KB국민|국민|KB|우리|하나|롯데|NH농협|농협|NH|BC|비씨|"
+        r"카카오뱅크|토스뱅크|IBK기업은행|IBK|씨티|체크|신용)(?:카드)?\s*([0-9*]{4})"
+        r"(?=\s|승인|취소|결제|\)|$)",
+        text,
+        re.IGNORECASE,
+    )
+    if m and _is_valid_last4(m.group(1)):
+        return m.group(1)
+
+    # 5. Standalone masked 4-char token with at least one '*' on its own line/token: e.g. 5*6*, 1*23
+    for m in re.finditer(r"(?<![0-9*])([0-9*]{4})(?![0-9*])", text):
+        cand = m.group(1)
+        if "*" in cand and _is_valid_last4(cand):
+            return cand
+
+    return None
+
+
+def _parse_reference_datetime(received_at: str | None) -> datetime:
+    if received_at and isinstance(received_at, str):
+        raw = received_at.strip()
+        if raw:
+            iso = raw[:-1] if raw.endswith("Z") else raw
+            try:
+                dt = datetime.fromisoformat(iso)
+                return dt.replace(tzinfo=None)
+            except ValueError:
+                pass
+            for fmt in (
+                "%Y-%m-%d %H:%M:%S",
+                "%Y-%m-%d %H:%M",
+                "%Y/%m/%d %H:%M:%S",
+                "%Y/%m/%d %H:%M",
+                "%Y-%m-%d",
+            ):
+                try:
+                    return datetime.strptime(raw, fmt)
+                except ValueError:
+                    continue
+    return datetime.now().replace(microsecond=0)
+
+
+def _safe_datetime(
+    year: int, month: int, day: int, hour: int, minute: int, second: int
+) -> datetime | None:
+    try:
+        return datetime(year, month, day, hour, minute, second)
+    except ValueError:
+        return None
+
+
+def _resolve_year_for_md(
+    month: int, day: int, hour: int, minute: int, second: int, ref: datetime
+) -> datetime | None:
+    cand = _safe_datetime(ref.year, month, day, hour, minute, second)
+    if cand is None:
+        # Handle Feb 29 when ref.year is not a leap year.
+        for delta in (-1, 1, -2, -3):
+            cand = _safe_datetime(ref.year + delta, month, day, hour, minute, second)
+            if cand is not None:
+                return cand
+        return None
+
+    diff_days = (cand - ref).days
+    if diff_days > 30:
+        prev = _safe_datetime(ref.year - 1, month, day, hour, minute, second)
+        if prev is not None:
+            return prev
+    elif diff_days < -330:
+        nxt = _safe_datetime(ref.year + 1, month, day, hour, minute, second)
+        if nxt is not None:
+            return nxt
+
+    return cand
+
+
+def _extract_datetime(text: str, ref: datetime) -> tuple[str, bool]:
+    """Return (ISO YYYY-MM-DDTHH:MM:SS, found_in_sms)."""
+    m = _DT_FULL_RE.search(text)
+    if m:
+        y = int(m.group(1))
+        if y < 100:
+            y += 2000
+        dt = _safe_datetime(
+            y,
+            int(m.group(2)),
+            int(m.group(3)),
+            int(m.group(4)),
+            int(m.group(5)),
+            int(m.group(6) or 0),
+        )
+        if dt is not None:
+            return dt.strftime("%Y-%m-%dT%H:%M:%S"), True
+
+    m = _DT_MD_TIME_RE.search(text)
+    if m:
+        month, day = int(m.group(1)), int(m.group(2))
+        hour, minute, sec = int(m.group(3)), int(m.group(4)), int(m.group(5) or 0)
+        if 1 <= month <= 12 and 1 <= day <= 31 and 0 <= hour <= 23 and 0 <= minute <= 59:
+            dt = _resolve_year_for_md(month, day, hour, minute, sec, ref)
+            if dt is not None:
+                return dt.strftime("%Y-%m-%dT%H:%M:%S"), True
+
+    m = _DT_FULL_DATE_ONLY_RE.search(text)
+    if m:
+        dt = _safe_datetime(int(m.group(1)), int(m.group(2)), int(m.group(3)), 0, 0, 0)
+        if dt is not None:
+            return dt.strftime("%Y-%m-%dT%H:%M:%S"), True
+
+    m = _DT_MD_ONLY_RE.search(text)
+    if m:
+        month, day = int(m.group(1)), int(m.group(2))
+        dt = _resolve_year_for_md(month, day, 0, 0, 0, ref)
+        if dt is not None:
+            return dt.strftime("%Y-%m-%dT%H:%M:%S"), True
+
+    return ref.strftime("%Y-%m-%dT%H:%M:%S"), False
+
+
+def _extract_accumulated_and_strip(text: str) -> tuple[int | None, str]:
+    acc_amount: int | None = None
+    m = _ACCUMULATED_RE.search(text)
+    if m:
+        digits = m.group(1).replace(",", "")
+        if digits.isdigit():
+            acc_amount = int(digits)
+    cleaned = _ACCUMULATED_RE.sub(" ", text)
+    cleaned = _BALANCE_RE.sub(" ", cleaned)
+    return acc_amount, cleaned
+
+
+def _extract_amount_and_currency(text: str) -> tuple[int | None, str, bool]:
+    """Return (raw_amount_int, currency, is_negative_amount)."""
+    foreign_currency: str | None = None
+    foreign_val: float | None = None
+    foreign_neg = False
+
+    for pat, mode in (
+        (_FOREIGN_CODE_FIRST_RE, "code_first"),
+        (_FOREIGN_CODE_AFTER_RE, "code_after"),
+        (_FOREIGN_SYMBOL_RE, "symbol"),
+        (_FOREIGN_KO_RE, "ko"),
+    ):
+        fm = pat.search(text)
+        if fm:
+            leading_neg = False
+            if mode == "code_first":
+                leading_neg = bool(fm.group(1))
+                code = fm.group(2).upper()
+                num_str = fm.group(3)
+            elif mode == "code_after":
+                num_str = fm.group(1) or fm.group(2)
+                code = fm.group(3).upper()
+            elif mode == "symbol":
+                leading_neg = bool(fm.group(1))
+                code = _SYMBOL_TO_CODE[fm.group(2)]
+                num_str = fm.group(3)
+            else:
+                num_str = fm.group(1) or fm.group(2)
+                code = _KO_TO_CODE[fm.group(3)]
+            cleaned_num = num_str.replace(",", "").replace(" ", "")
+            try:
+                val = float(cleaned_num)
+            except ValueError:
+                continue
+            if abs(val) > 0:
+                foreign_currency = code
+                foreign_neg = leading_neg or val < 0
+                foreign_val = abs(val)
+                break
+
+    km = _KRW_AMOUNT_RE.search(text)
+    if km:
+        matched_str = km.group(0)
+        num_str = (km.group(1) or km.group(2) or km.group(3) or "").replace(",", "").replace(" ", "")
+        is_neg = num_str.startswith("-") or matched_str.lstrip().startswith("-")
+        digits = num_str.lstrip("-")
+        if digits.isdigit():
+            raw_krw = int(digits)
+            if raw_krw > 0:
+                # If both overseas currency and KRW equivalent appear, use exact KRW
+                # figure while recording the overseas currency code.
+                currency = foreign_currency or "KRW"
+                return raw_krw, currency, is_neg or foreign_neg
+
+    if foreign_currency is not None and foreign_val is not None:
+        rate = APPROX_KRW_RATES.get(foreign_currency, 1.0)
+        converted_krw = max(1, int(round(foreign_val * rate)))
+        return converted_krw, foreign_currency, foreign_neg
+
+    return None, "KRW", False
+
+
+def _extract_installment(text: str) -> tuple[int, bool]:
+    m = _INSTALLMENT_RE.search(text)
+    if not m:
+        return 0, False
+    for grp in (m.group(1), m.group(2), m.group(3)):
+        if grp is not None:
+            months = int(grp)
+            return (months if 2 <= months <= 60 else 0), True
+    return 0, True  # 일시불
+
+
+# Patterns stripped during residue-based merchant extraction
+_BOILERPLATE_LINE_RE = re.compile(
+    r"(?:고객센터|문의\s*[:.]?\s*\d|본인이\s*아닌|승인번호\s*[:.]?\s*\d+|"
+    r"https?://|www\.|카드사용알림|문자알림|이용안내|정상승인|정상처리)"
+)
+
+_HEADER_STRIP_PATTERNS: list[re.Pattern[str]] = [
+    re.compile(
+        r"\[(?:Web발신|국외발신|국제발신|웹발신|국세청|KB|KB국민|신한|삼성|현대|우리|하나|롯데|NH|NH농협|BC|비씨|IBK|씨티|카카오뱅크|토스뱅크|승인|취소|현금영수증)\]",
+        re.IGNORECASE,
+    ),
+    re.compile(r"현금\s*영수증(?:\s*(?:승인|취소|발행|결제))?"),
+    re.compile(r"\(\s*(?:소득공제|지출증빙)\s*\)|소득공제|지출증빙"),
+    re.compile(
+        r"(?:신한|삼성|현대|KB국민|국민|KB|우리|하나|롯데|NH농협|농협|NH|BC|비씨|IBK기업은행|IBK기업|IBK|씨티|CITI|수협|신협|새마을|우체국|전북|광주|부산|대구|경남|제주)"
+        r"(?:카드(?:[A-Za-z0-9+\-]+)?|체크(?:카드)?|신용(?:카드)?|법인(?:카드)?|은행(?:카드)?|BC|SK|채움)"
+        r"(?:\s*\([0-9*]{4}\))?",
+        re.IGNORECASE,
+    ),
+    re.compile(r"(?:카카오뱅크|토스뱅크)(?:\s*(?:체크카드|체크|카드))?", re.IGNORECASE),
+    re.compile(r"토스카드", re.IGNORECASE),
+    re.compile(
+        r"(?:신한|삼성|현대|KB|국민|우리|하나|롯데|NH|농협|BC|비씨|IBK|씨티)"
+        r"(?:\([0-9*]{4}\)|[0-9*]{4})(?=\s|승인|취소|결제|$)",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"(?:신한|삼성|현대|KB|국민|우리|하나|롯데|NH|농협|BC|비씨|IBK|씨티)"
+        r"(?=\s*(?:해외승인|해외취소|승인취소|결제취소|체크승인|신용승인|승인|취소|결제))",
+        re.IGNORECASE,
+    ),
+    re.compile(r"(?:체크카드|신용카드|법인카드|해외카드|직불카드|선불카드|체크(?!인|아웃)|신용(?!정보|평가|보증))(?:\([0-9*]{4}\))?"),
+    re.compile(
+        r"(?:해외\s*승인\s*취소|해외\s*승인|해외\s*취소|해외\s*결제|"
+        r"승인\s*취소|결제\s*취소|매출\s*취소|부분\s*취소|전체\s*취소|취소\s*승인|"
+        r"거래\s*취소|결제\s*완료|결제\s*승인|체크\s*승인|신용\s*승인|일시불\s*승인|"
+        r"국내이용|해외이용|이용금액|결제금액|승인금액)"
+    ),
+    re.compile(r"(?:^|(?<=[\s\)\]0-9]))(?:승인|취소|결제|사용|발행)(?=$|[\s\(\[,.:])"),
+    # Masked Korean personal names: 홍*동, 홍*동님, 김**, 이*수(1234)
+    re.compile(r"[가-힣]{1,2}\*[가-힣*]{0,2}(?:\s*님)?(?:\([0-9*]{4}\))?"),
+    # Unmasked Korean name with 님 suffix (2-4 Korean chars): 홍길동님
+    re.compile(r"(?:^|(?<=\s))[가-힣]{2,4}님(?=$|[\s\(,.:])"),
+    # Card numbers & last 4 digits (only strip masked 4-char tokens containing '*',
+    # so merchant names with years like "포차 1943" stay intact)
+    re.compile(r"카드번호\s*[:.]?\s*(?:[0-9*]{4}-){0,3}[0-9*]{4}"),
+    re.compile(r"\*{4,}-?[0-9]{4}"),
+    re.compile(r"\([0-9*]{4}\)"),
+    re.compile(r"(?<![0-9A-Za-z가-힣*])(?=[0-9*]{4}(?![0-9A-Za-z가-힣*]))[0-9]*\*[0-9*]+"),
+]
+
+
+def _clean_merchant_candidate(s: str) -> str:
+    s = re.sub(r"\(\s*\)", " ", s)
+    s = re.sub(r"\[\s*\]", " ", s)
+    s = re.sub(r"\s+", " ", s).strip()
+    s = s.strip(" -:/|,·•[]()<>")
+    # Preserve valid trailing closing paren like 쿠팡(주) or 코레일(철도)
+    return s
+
+
+def _strip_merchant_edges(s: str) -> str:
+    s = re.sub(r"\(\s*\)", " ", s)
+    s = re.sub(r"\[\s*\]", " ", s)
+    s = re.sub(r"\s+", " ", s).strip()
+    # Only strip unmatched leading/trailing punctuation without breaking "(주)"
+    s = re.sub(r"^[\s\-:/|,·•>]+", "", s)
+    s = re.sub(r"[\s\-:/|,·•<]+$", "", s)
+    if s.startswith(")") or s.startswith("]"):
+        s = s[1:].strip()
+    if s.endswith("(") or s.endswith("["):
+        s = s[:-1].strip()
+    return s
+
+
+def _extract_merchant(cleaned_no_acc: str) -> tuple[str, bool]:
+    # 1. Explicit label like 가맹점: 스타벅스 / 사용처: 쿠팡 / 이용처: GS25
+    m = re.search(
+        r"(?:가맹점명?|사용처|이용처|결제처)\s*[:：]?\s*([^\n]+)",
+        cleaned_no_acc,
+    )
+    if m:
+        cand = m.group(1)
+        cand = _DT_FULL_RE.sub(" ", cand)
+        cand = _DT_MD_TIME_RE.sub(" ", cand)
+        cand = _KRW_AMOUNT_RE.sub(" ", cand)
+        cand = _INSTALLMENT_RE.sub(" ", cand)
+        cand = _strip_merchant_edges(cand)
+        if cand:
+            return cand, True
+
+    # 2. Residue-based line extraction
+    candidates: list[str] = []
+    for raw_line in cleaned_no_acc.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if _BOILERPLATE_LINE_RE.search(line):
+            continue
+
+        work = line
+        work = _DT_FULL_RE.sub(" ", work)
+        work = _DT_MD_TIME_RE.sub(" ", work)
+        work = _DT_FULL_DATE_ONLY_RE.sub(" ", work)
+        work = _DT_MD_ONLY_RE.sub(" ", work)
+        work = _KRW_AMOUNT_RE.sub(" ", work)
+        work = _FOREIGN_CODE_FIRST_RE.sub(" ", work)
+        work = _FOREIGN_CODE_AFTER_RE.sub(" ", work)
+        work = _FOREIGN_SYMBOL_RE.sub(" ", work)
+        work = _FOREIGN_KO_RE.sub(" ", work)
+        work = _INSTALLMENT_RE.sub(" ", work)
+
+        for pat in _HEADER_STRIP_PATTERNS:
+            work = pat.sub(" ", work)
+
+        # Strip leftover isolated time like 14:23
+        work = re.sub(r"(?<!\d)\d{1,2}:\d{2}(?::\d{2})?(?!\d)", " ", work)
+        # Strip isolated single Korean status words left at edges
+        work = re.sub(r"(?:^|(?<=\s))(?:승인|취소|결제|사용|원|님)(?=$|\s)", " ", work)
+
+        work = _strip_merchant_edges(work)
+        if not work:
+            continue
+        # Reject pure digits / punctuation / phone numbers
+        if re.fullmatch(r"[\d\s\-.,*:/()]+", work):
+            continue
+        # Reject lone 1-char punctuation/symbol noise
+        if len(work) == 1 and not re.match(r"[가-힣A-Za-z]", work):
+            continue
+        candidates.append(work)
+
+    if candidates:
+        # Prefer the last meaningful candidate if first line had residual card-product name,
+        # otherwise if only one candidate exists, return it directly.
+        if len(candidates) == 1:
+            return candidates[0], True
+        # Filter out obvious card-product-only fragments if another merchant line exists
+        non_card_cands = [
+            c
+            for c in candidates
+            if not re.search(r"(?:카드|체크|법인|신용|할인|포인트|알림|안내)$", c)
+        ]
+        chosen_pool = non_card_cands or candidates
+        return chosen_pool[-1], True
+
+    return "미확인 가맹점", False
+
+
+def _compute_dedup_hash(
+    card_company: str,
+    raw_amount: int,
+    tx_type: str,
+    merchant: str,
+    tx_datetime: str,
+) -> str:
+    norm_merchant = re.sub(r"\s+", " ", merchant.strip()).lower()
+    payload = "|".join(
+        [
+            card_company.strip(),
+            str(raw_amount),
+            tx_type.strip().lower(),
+            norm_merchant,
+            tx_datetime[:16],
+        ]
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _fail_result(raw_sms: str, sender: str, error: str, tx_datetime: str = "") -> dict[str, Any]:
+    return {
+        "parsed": False,
+        "card_company": "",
+        "card_last4": None,
+        "amount": 0,
+        "raw_amount": 0,
+        "currency": "KRW",
+        "merchant": "",
+        "category": "기타",
+        "payment_method": "credit",
+        "tax_special_type": "none",
+        "tx_type": "approval",
+        "installment_months": 0,
+        "accumulated_amount": None,
+        "tx_datetime": tx_datetime,
+        "raw_sms": raw_sms,
+        "sender": sender,
+        "dedup_hash": "",
+        "confidence": 0.0,
+        "error": error,
+    }
+
+
+def parse_card_sms(
+    text: str,
+    sender: str = "",
+    received_at: str | None = None,
+) -> dict[str, Any]:
+    """Parse a Korean card approval or cancellation SMS into structured data."""
+    raw_sms = text if isinstance(text, str) else ""
+    sender_clean = (sender or "").strip() if isinstance(sender, str) else ""
+    ref_dt = _parse_reference_datetime(received_at)
+    default_iso = ref_dt.strftime("%Y-%m-%dT%H:%M:%S")
+
+    if not raw_sms.strip():
+        return _fail_result(raw_sms, sender_clean, "빈 메시지입니다.", default_iso)
+
+    normalized_text = raw_sms.replace("\r\n", "\n").replace("\r", "\n").strip()
+
+    # Reject non-transaction SMS early (declined/rejected, OTP/auth, ads, statements)
+    if _REJECTED_TX_RE.search(normalized_text):
+        return _fail_result(
+            raw_sms, sender_clean, "승인 거절/실패 메시지입니다.", default_iso
+        )
+
+    if _NON_TX_SPAM_RE.search(normalized_text):
+        return _fail_result(
+            raw_sms, sender_clean, "카드 승인 내역이 아닌 안내/광고/인증 문자입니다.", default_iso
+        )
+
+    card_company, known_company = _detect_card_company(normalized_text, sender_clean)
+    has_tx_signal = bool(_CARD_TX_SIGNAL_RE.search(normalized_text))
+
+    # Reject pure bank deposit/withdrawal alerts without card transaction signal
+    if _BANK_TRANSFER_ONLY_RE.search(normalized_text) and not re.search(
+        r"(?:승인|결제|할부|일시불|취소|체크카드|신용카드)", normalized_text
+    ):
+        return _fail_result(
+            raw_sms, sender_clean, "계좌 입출금 알림으로 카드 결제 문자가 아닙니다.", default_iso
+        )
+
+    # Extract accumulated spending & strip balance/accumulated before amount parsing
+    accumulated_amount, text_no_acc = _extract_accumulated_and_strip(normalized_text)
+
+    # Extract transaction amount & currency
+    raw_amount, currency, is_neg_amount = _extract_amount_and_currency(text_no_acc)
+    if raw_amount is None or raw_amount <= 0:
+        return _fail_result(
+            raw_sms, sender_clean, "결제 금액을 찾을 수 없습니다.", default_iso
+        )
+
+    # Must have either a recognized card company/sender or a card transaction keyword
+    if not known_company and not has_tx_signal:
+        return _fail_result(
+            raw_sms, sender_clean, "카드 승인/결제 형식이 아닙니다.", default_iso
+        )
+
+    # Determine approval vs cancel
+    is_cancel = bool(_CANCEL_RE.search(normalized_text)) or is_neg_amount
+    tx_type = "cancel" if is_cancel else "approval"
+    signed_amount = -abs(raw_amount) if is_cancel else abs(raw_amount)
+
+    # Card last 4 digits
+    card_last4 = _extract_card_last4(normalized_text)
+
+    # Installment months
+    installment_months, found_installment = _extract_installment(text_no_acc)
+
+    # Date & time
+    tx_datetime, found_dt = _extract_datetime(text_no_acc, ref_dt)
+
+    # Merchant, auto-category, and tax deduction fields
+    merchant, found_merchant = _extract_merchant(text_no_acc)
+    category = classify_category(merchant)
+    payment_method = detect_payment_method(normalized_text, card_company)
+    tax_special_type = classify_tax_special_type(merchant, category)
+
+    # If neither known issuer nor merchant nor explicit approval keyword, reject weak match
+    if not known_company and not found_merchant and not found_dt:
+        return _fail_result(
+            raw_sms, sender_clean, "카드 거래 정보를 충분히 식별할 수 없습니다.", tx_datetime
+        )
+
+    dedup_hash = _compute_dedup_hash(
+        card_company=card_company,
+        raw_amount=raw_amount,
+        tx_type=tx_type,
+        merchant=merchant,
+        tx_datetime=tx_datetime,
+    )
+
+    confidence = 0.50
+    if known_company:
+        confidence += 0.15
+    if found_dt:
+        confidence += 0.15
+    if found_merchant:
+        confidence += 0.10
+    if has_tx_signal:
+        confidence += 0.05
+    if card_last4 or found_installment or accumulated_amount is not None:
+        confidence += 0.05
+    confidence = round(min(1.0, confidence), 2)
+
+    return {
+        "parsed": True,
+        "card_company": card_company,
+        "card_last4": card_last4,
+        "amount": signed_amount,
+        "raw_amount": raw_amount,
+        "currency": currency,
+        "merchant": merchant,
+        "category": category,
+        "payment_method": payment_method,
+        "tax_special_type": tax_special_type,
+        "tx_type": tx_type,
+        "installment_months": installment_months,
+        "accumulated_amount": accumulated_amount,
+        "tx_datetime": tx_datetime,
+        "raw_sms": raw_sms,
+        "sender": sender_clean,
+        "dedup_hash": dedup_hash,
+        "confidence": confidence,
+        "error": None,
+    }
