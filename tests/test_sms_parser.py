@@ -1465,5 +1465,125 @@ class TestCardAppMultiLineOcrUpgrades(unittest.TestCase):
         self.assertEqual(items[1]["tx_datetime"], "2026-12-30T19:10:00")
 
 
+class TestConsensusCategoryClassification(unittest.TestCase):
+    def test_71_categories_list_includes_insurance_finance_before_other(self) -> None:
+        self.assertEqual(
+            CATEGORIES,
+            [
+                "식비",
+                "카페/간식",
+                "교통/주유",
+                "쇼핑",
+                "마트/편의점",
+                "의료/건강",
+                "문화/여가",
+                "구독/통신",
+                "여행/숙박",
+                "보험/금융",
+                "기타",
+            ],
+        )
+        self.assertEqual(len(CATEGORIES), 11)
+
+    def test_72_all_39_reclassified_consensus_merchants(self) -> None:
+        reclassified_cases = [
+            # 보험/금융 (10 merchants)
+            ("(주)케이비손해보험", "보험/금융"),
+            ("한화손해보험", "보험/금융"),
+            ("한화손해보험(주)", "보험/금융"),
+            ("악사손해보험(주)", "보험/금융"),
+            ("(주)KB손해보험 (우리 일반)", "보험/금융"),
+            ("(주)교원라이프", "보험/금융"),
+            ("(주)KB손해보험 (우리 수기)", "보험/금융"),
+            ("악사손해보험(주)(AXA GENERAL INSURANCE CO, . LTD)", "보험/금융"),
+            ("현대해상화재보험(주)", "보험/금융"),
+            ("AXA손해보험", "보험/금융"),
+            # 쇼핑 (26 merchants)
+            ("G마켓", "쇼핑"),
+            ("꽃물상", "쇼핑"),
+            ("인터넷상거래", "쇼핑"),
+            ("GSSHOP", "쇼핑"),
+            ("스마일페이", "쇼핑"),
+            ("스마일페이_G마켓", "쇼핑"),
+            ("GS SHOP", "쇼핑"),
+            ("11번가-SK pay", "쇼핑"),
+            ("인터넷상거래_3", "쇼핑"),
+            ("네이버페이", "쇼핑"),
+            ("인터넷상거래_4", "쇼핑"),
+            ("선물하기_카카오페이", "쇼핑"),
+            ("윈썸", "쇼핑"),
+            ("(주)공영홈쇼핑", "쇼핑"),
+            ("(주)롯데홈쇼핑", "쇼핑"),
+            ("기프트펫", "쇼핑"),
+            ("롯데쇼핑(주)", "쇼핑"),
+            ("십일번가 주식회사", "쇼핑"),
+            ("(주)엠포피", "쇼핑"),
+            ("카카오(상품권)_다날", "쇼핑"),
+            ("카카오_카카오페이", "쇼핑"),
+            ("(주)우리홈쇼핑", "쇼핑"),
+            ("주식회사 펫츠플레이트", "쇼핑"),
+            ("건강한 펫", "쇼핑"),
+            ("주식회사펫월드", "쇼핑"),
+            ("펫글로비즈", "쇼핑"),
+            # 여행/숙박 (2 merchants)
+            ("VIETJET WEBSITE", "여행/숙박"),
+            ("이니시스_취급수수료", "여행/숙박"),
+            # 식비 (1 merchant)
+            ("주식회사이학", "식비"),
+        ]
+        self.assertEqual(len(reclassified_cases), 39)
+        for merchant, expected in reclassified_cases:
+            self.assertEqual(
+                classify_category(merchant),
+                expected,
+                f"Consensus mismatch for {merchant!r}: expected {expected!r}",
+            )
+
+    def test_73_all_21_kept_other_consensus_merchants_stay_other(self) -> None:
+        kept_other_merchants = [
+            "NICE결제대행",
+            "KCP-결제",
+            "KCP결제",
+            "섹타나인_코페이_비인증_일반",
+            "KIOSK_나이스_3",
+            "kcp.co.kr",
+            "(PG)이니시스",
+            "와보라",
+            "이니시스",
+            "GOOGLE *TEMPORARY HOLD",
+            "결제대행KSNET",
+            "NICEP_결제대행1",
+            "아람드리",
+            "인피니소프트_중소3",
+            "제이제이인터내셔널",
+            "결제대행_KSNET",
+            "카카오페이",
+            "NICE결제대행_구인증",
+            "이니시스_ARS",
+            "현장결제(PG)_1",
+            "(주)남영판지",
+        ]
+        self.assertEqual(len(kept_other_merchants), 21)
+        for merchant in kept_other_merchants:
+            self.assertEqual(
+                classify_category(merchant),
+                "기타",
+                f"Expected '기타' for {merchant!r}",
+            )
+
+    def test_74_additional_insurance_and_home_shopping_keywords(self) -> None:
+        for merchant, expected in (
+            ("삼성화재 다이렉트", "보험/금융"),
+            ("DB손해보험", "보험/금융"),
+            ("메리츠화재", "보험/금융"),
+            ("삼성생명보험", "보험/금융"),
+            ("현대홈쇼핑", "쇼핑"),
+            ("CJ온스타일", "쇼핑"),
+            ("비엣젯항공", "여행/숙박"),
+            ("이학갈비 송도점", "식비"),
+        ):
+            self.assertEqual(classify_category(merchant), expected, merchant)
+
+
 if __name__ == "__main__":
     unittest.main()

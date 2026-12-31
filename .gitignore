@@ -20,3 +20,8 @@ venv/
 .env.*
 .DS_Store
 Thumbs.db
+
+# Private financial spreadsheets (never commit!)
+*.xlsx
+*.xls
+*.csv
