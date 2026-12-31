@@ -23,6 +23,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+from backend.ocr_service import _reconstruct_lines_from_tsv, _slice_tall_image_bounds
 from backend.server import create_server
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -43,9 +44,32 @@ KB국민체크(8901) 승인
 45,000원 일시불
 쿠팡(주)"""
 
+SAMPLE_CARD_APP_5_ITEMS_TEXT = """신한카드 이용내역
+12월 31일 (목)
 
-def render_korean_sms_png(text: str, out_path: Path) -> None:
-    """Render crisp high-resolution Korean SMS text to a real PNG file using headless CoreGraphics/CoreText."""
+스타벅스 강남역점
+14:23 · 일시불
+-6,500원
+
+쿠팡(주)
+11:05 · 신한카드 Deep Dream · 일시불
+-45,900원
+
+배달의민족
+19:40 · 3개월 할부
+-28,500원
+
+GS25 역삼점
+09:12 · 일시불
+-4,800원
+
+교보문고 광화문점
+16:30 · 일시불
+-18,000원"""
+
+
+def render_korean_sms_pngs(items: list[tuple[str, Path, int]]) -> None:
+    """Compile headless CoreGraphics/CoreText renderer once and render 1..N crisp Korean PNGs."""
     swift_code = r"""
 import CoreGraphics
 import CoreText
@@ -54,9 +78,9 @@ import ImageIO
 
 let text = CommandLine.arguments[1]
 let outPath = CommandLine.arguments[2]
+let height = Int(CommandLine.arguments[3]) ?? 1040
 
 let width = 920
-let height = 1040
 let colorSpace = CGColorSpaceCreateDeviceRGB()
 guard let ctx = CGContext(
     data: nil,
@@ -71,12 +95,10 @@ guard let ctx = CGContext(
     exit(1)
 }
 
-// White background
 ctx.setFillColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 1.0)
 ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
 
-// Crisp black Korean font via CoreText (100% headless, no AppKit/WindowServer)
-let font = CTFontCreateWithName("AppleSDGothicNeo-Medium" as CFString, 32.0, nil)
+let font = CTFontCreateWithName("AppleSDGothicNeo-Medium" as CFString, 30.0, nil)
 let black = CGColor(colorSpace: colorSpace, components: [0.0, 0.0, 0.0, 1.0])!
 let attrs: [CFString: Any] = [
     kCTFontAttributeName: font,
@@ -84,7 +106,7 @@ let attrs: [CFString: Any] = [
 ]
 
 let lines = text.components(separatedBy: "\n")
-var y: CGFloat = CGFloat(height) - 72.0
+var y: CGFloat = CGFloat(height) - 68.0
 for line in lines {
     if !line.isEmpty {
         let attrStr = CFAttributedStringCreate(nil, line as CFString, attrs as CFDictionary)!
@@ -92,7 +114,7 @@ for line in lines {
         ctx.textPosition = CGPoint(x: 52.0, y: y)
         CTLineDraw(ctLine, ctx)
     }
-    y -= 50.0
+    y -= 48.0
 }
 
 guard let cgImg = ctx.makeImage() else {
@@ -134,14 +156,15 @@ if !CGImageDestinationFinalize(dest) {
         if comp.returncode != 0:
             raise RuntimeError(f"Failed compiling PNG renderer: {comp.stderr}")
 
-        run = subprocess.run(
-            [str(bin_path), text, str(out_path)],
-            capture_output=True,
-            text=True,
-            timeout=15,
-        )
-        if run.returncode != 0:
-            raise RuntimeError(f"Failed running PNG renderer: {run.stderr}")
+        for text, out_path, height in items:
+            run = subprocess.run(
+                [str(bin_path), text, str(out_path), str(height)],
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            if run.returncode != 0:
+                raise RuntimeError(f"Failed running PNG renderer: {run.stderr}")
 
 
 def build_multipart_body(
@@ -170,26 +193,85 @@ def build_multipart_body(
 
 
 class TestDockerfileOCRDependencies(unittest.TestCase):
-    """Verify Render Docker image installs Tesseract Korean/English OCR & Pillow."""
+    """Verify Render Docker image installs Tesseract Korean/English OCR, tessdata_best & Pillow."""
 
     def test_dockerfile_contains_tesseract_and_pillow(self) -> None:
         df_text = (REPO_ROOT / "Dockerfile").read_text(encoding="utf-8")
-        for pkg in ("tesseract-ocr", "tesseract-ocr-kor", "tesseract-ocr-eng", "pillow"):
+        for pkg in (
+            "tesseract-ocr",
+            "tesseract-ocr-kor",
+            "tesseract-ocr-eng",
+            "pillow",
+            "tessdata_best",
+            "kor.traineddata",
+            "|| true",
+        ):
             self.assertIn(pkg, df_text, f"Dockerfile missing {pkg}")
 
 
+class TestTesseractTSVAndTilingHelpers(unittest.TestCase):
+    """Unit tests for Tesseract TSV visual-row reconstruction & tall scrolling screenshot tiling."""
+
+    def test_tsv_visual_row_reconstruction_joins_two_columns(self) -> None:
+        # Simulate Tesseract reading left column first, then right column (scrambled order!)
+        header = "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext"
+        rows = [
+            header,
+            "5\t1\t1\t1\t1\t1\t40\t100\t120\t28\t95\t스타벅스",
+            "5\t1\t1\t1\t1\t2\t170\t102\t110\t28\t94\t강남역점",
+            "5\t1\t1\t1\t2\t1\t40\t180\t110\t28\t96\t쿠팡(주)",
+            "5\t1\t1\t1\t3\t1\t40\t260\t140\t28\t95\t배달의민족",
+            # Right-aligned amounts emitted later in a separate block!
+            "5\t1\t2\t1\t1\t1\t680\t101\t130\t28\t97\t-6,500원",
+            "5\t1\t2\t1\t2\t1\t670\t179\t140\t28\t96\t-45,900원",
+            "5\t1\t2\t1\t3\t1\t670\t261\t140\t28\t96\t-28,500원",
+        ]
+        reconstructed = _reconstruct_lines_from_tsv("\n".join(rows))
+        self.assertEqual(
+            reconstructed.splitlines(),
+            [
+                "스타벅스 강남역점 -6,500원",
+                "쿠팡(주) -45,900원",
+                "배달의민족 -28,500원",
+            ],
+        )
+
+    def test_tall_scrolling_screenshot_vertical_tiling(self) -> None:
+        # Normal height <= 2600 -> single unsplit tile
+        self.assertEqual(_slice_tall_image_bounds(1800), [(0, 1800)])
+
+        # Tall scrolling screenshot (1170 x 4500) -> 3 overlapping strips covering [0, 4500]
+        bounds = _slice_tall_image_bounds(4500, tile_height=2200, overlap=240, tall_threshold=2600)
+        self.assertEqual(len(bounds), 3)
+        self.assertEqual(bounds[0], (0, 2200))
+        self.assertEqual(bounds[-1][1], 4500)
+        for i in range(1, len(bounds)):
+            prev_y0, prev_y1 = bounds[i - 1]
+            cur_y0, cur_y1 = bounds[i]
+            self.assertLess(cur_y0, prev_y1)
+            self.assertGreaterEqual(prev_y1 - cur_y0, 240)
+
+
 class TestRealPNGMultiTransactionOCRUpload(unittest.TestCase):
-    """Live server end-to-end tests uploading a real rendered PNG with 3 Korean card SMS messages."""
+    """Live server end-to-end tests uploading real rendered PNGs & testing POST /api/sms/parse-multi."""
 
     @classmethod
     def setUpClass(cls) -> None:
         cls._img_tmpdir = tempfile.TemporaryDirectory()
         cls.png_path = Path(cls._img_tmpdir.name) / "multi_card_sms.png"
+        cls.card_app_png_path = Path(cls._img_tmpdir.name) / "card_app_5items.png"
         if sys.platform == "darwin":
-            render_korean_sms_png(SAMPLE_OCR_TEXT, cls.png_path)
+            render_korean_sms_pngs(
+                [
+                    (SAMPLE_OCR_TEXT, cls.png_path, 1040),
+                    (SAMPLE_CARD_APP_5_ITEMS_TEXT, cls.card_app_png_path, 1280),
+                ]
+            )
             cls.png_bytes = cls.png_path.read_bytes()
+            cls.card_app_png_bytes = cls.card_app_png_path.read_bytes()
         else:
             cls.png_bytes = b""
+            cls.card_app_png_bytes = b""
 
     @classmethod
     def tearDownClass(cls) -> None:
@@ -403,6 +485,104 @@ class TestRealPNGMultiTransactionOCRUpload(unittest.TestCase):
             stop_flag.set()
             conn.close()
             t.join(timeout=2.0)
+
+    @unittest.skipUnless(sys.platform == "darwin", "Real macOS Vision OCR test requires macOS")
+    def test_real_png_5item_card_app_usage_history_screenshot(self) -> None:
+        self.assertGreater(len(self.card_app_png_bytes), 1000)
+        b64 = "data:image/png;base64," + base64.b64encode(self.card_app_png_bytes).decode("ascii")
+
+        status, _, res = self.request_json(
+            "POST",
+            "/api/sms/ocr",
+            json_body={
+                "auto_save": True,
+                "images": [
+                    {
+                        "filename": "card_app_5items.png",
+                        "mime_type": "image/png",
+                        "data_base64": b64,
+                    }
+                ],
+            },
+        )
+        self.assertEqual(status, 200, f"Card-app OCR failed: {res}")
+        self.assertTrue(res["ok"])
+        self.assertGreaterEqual(res["detected_count"], 4, f"Expected >=4 items, got {res}")
+        self.assertGreaterEqual(res["created_count"], 4)
+
+        # In card-app usage lists, leading '-' (-6,500원) is normal spending -> approval & positive amount!
+        txs = [it["transaction"] for it in res["items"] if it.get("transaction")]
+        self.assertGreaterEqual(len(txs), 4)
+        for tx in txs:
+            self.assertEqual(tx["tx_type"], "approval", f"Expected approval for card-app expense: {tx}")
+            self.assertGreater(tx["amount"], 0)
+            self.assertEqual(tx["card_company"], "신한카드")
+
+        amounts = {tx["amount"] for tx in txs}
+        self.assertIn(6500, amounts)
+        self.assertIn(45900, amounts)
+        self.assertIn(28500, amounts)
+
+    def test_parse_multi_endpoint_preview_autosave_dedup_sse_and_pin_gate(self) -> None:
+        # 1) auto_save=False preview -> extracts all 5 items without writing to DB
+        status, _, preview = self.request_json(
+            "POST",
+            "/api/sms/parse-multi",
+            json_body={"text": SAMPLE_CARD_APP_5_ITEMS_TEXT, "auto_save": False},
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(preview["ok"])
+        self.assertEqual(preview["detected_count"], 5)
+        self.assertEqual(preview["created_count"], 0)
+        self.assertTrue(all(it["status"] == "ready" for it in preview["items"]))
+
+        _, _, tx_empty = self.request_json("GET", "/api/transactions")
+        self.assertEqual(tx_empty["total"], 0)
+
+        # 2) auto_save=True -> inserts all 5 items
+        status, _, saved = self.request_json(
+            "POST",
+            "/api/sms/parse-multi",
+            json_body={"text": SAMPLE_CARD_APP_5_ITEMS_TEXT, "auto_save": True},
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(saved["ok"])
+        self.assertEqual(saved["detected_count"], 5)
+        self.assertEqual(saved["created_count"], 5)
+        self.assertEqual(saved["duplicate_count"], 0)
+
+        # 3) Replay same text -> all 5 duplicates
+        status, _, dup = self.request_json(
+            "POST",
+            "/api/sms/parse-multi",
+            json_body={"text": SAMPLE_CARD_APP_5_ITEMS_TEXT, "auto_save": True},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(dup["created_count"], 0)
+        self.assertEqual(dup["duplicate_count"], 5)
+
+        # 4) PIN Auth Gate blocks unauthenticated POST /api/sms/parse-multi with 401
+        status, pin_hdrs, _ = self.request_json("POST", "/api/auth/pin", json_body={"new_pin": "2580"})
+        self.assertEqual(status, 200)
+        cookie_pair = pin_hdrs["set-cookie"].split(";", 1)[0].strip()
+
+        status, _, unauth = self.request_json(
+            "POST",
+            "/api/sms/parse-multi",
+            json_body={"text": SAMPLE_CARD_APP_5_ITEMS_TEXT, "auto_save": False},
+        )
+        self.assertEqual(status, 401)
+        self.assertTrue(unauth.get("auth_required"))
+
+        status, _, authed = self.request_json(
+            "POST",
+            "/api/sms/parse-multi",
+            json_body={"text": SAMPLE_CARD_APP_5_ITEMS_TEXT, "auto_save": False},
+            headers={"Cookie": cookie_pair},
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(authed["ok"])
+        self.assertEqual(authed["detected_count"], 5)
 
 
 if __name__ == "__main__":

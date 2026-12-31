@@ -39,6 +39,7 @@ from backend.sms_parser import (
     classify_tax_special_type,
     detect_payment_method,
     parse_card_sms,
+    parse_multi_card_sms,
 )
 from backend.tax_deduction import compute_tax_summary, simulate_tax_deduction
 from backend.tax_policy import TaxPolicyStore
@@ -786,6 +787,10 @@ class LedgerRequestHandler(BaseHTTPRequestHandler):
                 self._handle_sms_ocr(params)
                 return
 
+            if path == "/api/sms/parse-multi":
+                self._handle_sms_parse_multi()
+                return
+
             if path == "/api/transactions":
                 self._handle_create_transaction()
                 return
@@ -1403,6 +1408,115 @@ class LedgerRequestHandler(BaseHTTPRequestHandler):
         if ocr_errors:
             payload["warnings"] = ocr_errors
         self._send_json(HTTPStatus.OK, payload)
+
+    def _handle_sms_parse_multi(self) -> None:
+        body = self._read_json_body()
+        text = str(body.get("text") or "")
+        auto_save = True
+        if "auto_save" in body and body["auto_save"] is not None:
+            val = body["auto_save"]
+            if isinstance(val, str):
+                auto_save = val.strip().lower() not in ("false", "0", "no")
+            else:
+                auto_save = bool(val)
+        received_at = str(body["received_at"]).strip() if body.get("received_at") else None
+
+        parsed_list = parse_multi_card_sms(text, received_at=received_at)
+        result_items: list[dict[str, Any]] = []
+        created_count = 0
+        duplicate_count = 0
+        created_txs: list[dict[str, Any]] = []
+        seen_hashes_preview: set[str] = set()
+
+        for parsed in parsed_list:
+            if auto_save:
+                tx_data = {
+                    "card_company": parsed["card_company"],
+                    "card_last4": parsed.get("card_last4"),
+                    "amount": parsed["amount"],
+                    "raw_amount": parsed["raw_amount"],
+                    "currency": parsed.get("currency") or "KRW",
+                    "merchant": parsed["merchant"],
+                    "category": parsed["category"],
+                    "tx_type": parsed["tx_type"],
+                    "installment_months": parsed.get("installment_months", 0),
+                    "accumulated_amount": parsed.get("accumulated_amount"),
+                    "tx_datetime": parsed["tx_datetime"],
+                    "memo": "",
+                    "raw_sms": parsed.get("raw_sms", ""),
+                    "sender": parsed.get("sender", ""),
+                    "dedup_hash": parsed.get("dedup_hash"),
+                    "payment_method": parsed.get("payment_method", "credit"),
+                    "tax_special_type": parsed.get("tax_special_type", "none"),
+                    "is_demo": 0,
+                }
+                tx, is_dup = self.server.db.create_transaction(tx_data)
+                if is_dup:
+                    duplicate_count += 1
+                    result_items.append(
+                        {
+                            "filename": "text",
+                            "status": "duplicate",
+                            "parsed": parsed,
+                            "transaction": tx,
+                        }
+                    )
+                else:
+                    created_count += 1
+                    created_txs.append(tx)
+                    result_items.append(
+                        {
+                            "filename": "text",
+                            "status": "created",
+                            "parsed": parsed,
+                            "transaction": tx,
+                        }
+                    )
+            else:
+                dhash = str(parsed.get("dedup_hash") or "")
+                existing = self.server.db.get_by_dedup_hash(dhash) if dhash else None
+                if existing is not None or (dhash and dhash in seen_hashes_preview):
+                    duplicate_count += 1
+                    result_items.append(
+                        {
+                            "filename": "text",
+                            "status": "duplicate",
+                            "parsed": parsed,
+                            "transaction": existing,
+                        }
+                    )
+                else:
+                    if dhash:
+                        seen_hashes_preview.add(dhash)
+                    result_items.append(
+                        {
+                            "filename": "text",
+                            "status": "ready",
+                            "parsed": parsed,
+                            "transaction": None,
+                        }
+                    )
+
+        if auto_save and created_count > 0:
+            if created_count == 1:
+                self.server.broker.broadcast("transaction_created", {"transaction": created_txs[0]})
+            else:
+                self.server.broker.broadcast(
+                    "data_reset",
+                    {"action": "ocr_reparse", "created_count": created_count},
+                )
+
+        self._send_json(
+            HTTPStatus.OK,
+            {
+                "ok": True,
+                "auto_save": auto_save,
+                "detected_count": len(result_items),
+                "created_count": created_count,
+                "duplicate_count": duplicate_count,
+                "items": result_items,
+            },
+        )
 
     def _handle_list_transactions(self, params: dict[str, list[str]]) -> None:
         year = _parse_optional_int(params, "year")

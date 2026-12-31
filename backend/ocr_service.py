@@ -2,7 +2,7 @@
 
 Tier 1: Gemini Vision REST API (optional, when GEMINI_API_KEY env var is set)
 Tier 2: macOS native Apple Vision CLI (`backend/mac_ocr.swift`, compiled on demand)
-Tier 3: Tesseract OCR + Pillow preprocessing (Linux / Render Docker & fallback)
+Tier 3: Tesseract OCR (TSV visual-row reconstruction + tall-image tiling + multi-pass)
 """
 
 from __future__ import annotations
@@ -11,6 +11,7 @@ import base64
 import json
 import os
 import shutil
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -119,7 +120,8 @@ def _extract_via_gemini(image_bytes: bytes, filename: str = "", mime_type: str =
 
     prompt = (
         "이 이미지는 한국 카드 승인 문자 또는 카드사 이용내역 스크린샷입니다. "
-        "이미지에 보이는 모든 한국어/영문/숫자 텍스트를 줄바꿈을 유지하여 있는 그대로 정확히 옮겨 적어주세요. "
+        "이미지에 보이는 모든 한국어/영문/숫자 텍스트를 위에서 아래로, 같은 줄의 왼쪽(가맹점)과 오른쪽(금액)을 "
+        "한 줄로 묶어 줄바꿈을 유지하여 정확히 옮겨 적어주세요. "
         "설명이나 마크다운 코드블록 없이 원문 텍스트만 출력하세요."
     )
     body = {
@@ -251,76 +253,356 @@ def _extract_via_macos_vision(
 
 
 # ------------------------------------------------------------------
-# Tier 3: Tesseract OCR + Pillow Preprocessing (Linux / Render)
+# Tier 3: Tesseract OCR (TSV Visual-Row Reconstruction + Tiling + Multi-Pass)
 # ------------------------------------------------------------------
-def _preprocess_for_tesseract(src_path: str) -> str:
-    """Optionally preprocess image via Pillow (EXIF orient, dark-mode invert, upscale, autocontrast)."""
-    try:
-        from PIL import Image, ImageOps, ImageStat  # type: ignore[import-not-found]
-    except ImportError:
-        return src_path
+def _reconstruct_lines_from_tsv(tsv_text: str) -> str:
+    """Reconstruct visual horizontal rows from Tesseract TSV word bounding boxes.
 
+    Clusters tokens sharing the same vertical band (e.g., left-aligned merchant name
+    and right-aligned KRW amount) and sorts each row left-to-right.
+    """
+    if not tsv_text:
+        return ""
+
+    tokens: list[tuple[int, int, int, int, float, str]] = []
+    lines_raw = tsv_text.splitlines()
+    for idx, raw_line in enumerate(lines_raw):
+        if not raw_line.strip():
+            continue
+        cols = raw_line.split("\t")
+        if idx == 0 and cols[0].strip().lower() == "level":
+            continue
+        if len(cols) < 12:
+            continue
+        word = cols[11].strip()
+        if not word:
+            continue
+        try:
+            left = int(float(cols[6]))
+            top = int(float(cols[7]))
+            width = int(float(cols[8]))
+            height = int(float(cols[9]))
+            conf = float(cols[10])
+        except ValueError:
+            continue
+        if conf < 0:
+            continue
+        # Drop single stray punctuation artifacts with very low confidence
+        if conf < 15 and len(word) == 1 and not (word.isalnum() or "가" <= word <= "힣"):
+            continue
+        mid_y = top + (height / 2.0)
+        tokens.append((left, top, width, height, mid_y, word))
+
+    if not tokens:
+        return ""
+
+    heights = [t[3] for t in tokens if t[3] > 0]
+    median_h = float(statistics.median(heights)) if heights else 20.0
+    line_tol = max(10.0, 0.65 * median_h)
+
+    # Sort top-to-bottom by mid_y, then left-to-right
+    tokens.sort(key=lambda t: (t[4], t[0]))
+
+    visual_lines: list[list[tuple[int, int, int, int, float, str]]] = []
+    for tok in tokens:
+        placed = False
+        for line in visual_lines:
+            avg_mid_y = sum(item[4] for item in line) / len(line)
+            if abs(tok[4] - avg_mid_y) <= line_tol:
+                line.append(tok)
+                placed = True
+                break
+        if not placed:
+            visual_lines.append([tok])
+
+    # Sort lines top-to-bottom by average mid_y, words inside each line left-to-right
+    visual_lines.sort(key=lambda line: sum(item[4] for item in line) / len(line))
+
+    reconstructed: list[str] = []
+    for line in visual_lines:
+        line.sort(key=lambda item: item[0])
+        reconstructed.append(" ".join(item[5] for item in line))
+    return "\n".join(reconstructed).strip()
+
+
+def _slice_tall_image_bounds(
+    height: int,
+    tile_height: int = 2200,
+    overlap: int = 240,
+    tall_threshold: int = 2600,
+) -> list[tuple[int, int]]:
+    """Compute overlapping vertical strip (y0, y1) bounds for tall scrolling screenshots."""
+    h = max(0, int(height))
+    if h == 0:
+        return []
+    if h <= tall_threshold:
+        return [(0, h)]
+
+    safe_tile = max(200, int(tile_height))
+    safe_overlap = max(0, min(int(overlap), safe_tile // 2))
+    step = max(1, safe_tile - safe_overlap)
+
+    bounds: list[tuple[int, int]] = []
+    y0 = 0
+    while y0 < h:
+        y1 = min(h, y0 + safe_tile)
+        bounds.append((y0, y1))
+        if y1 >= h:
+            break
+        y0 += step
+    return bounds
+
+
+def _slice_tall_image(
+    img: Any,
+    tile_height: int = 2200,
+    overlap: int = 240,
+    tall_threshold: int = 2600,
+) -> list[Any]:
+    """Slice a tall Pillow Image (height > 2600) into overlapping vertical tiles."""
+    w, h = img.size
+    bounds = _slice_tall_image_bounds(h, tile_height=tile_height, overlap=overlap, tall_threshold=tall_threshold)
+    if len(bounds) <= 1:
+        return [img]
+    return [img.crop((0, y0, w, y1)) for y0, y1 in bounds]
+
+
+def _estimate_background_luminance(gray_img: Any) -> float:
+    """Estimate background brightness from border & sampled grid pixels (more accurate than naive mean)."""
+    w, h = gray_img.size
+    if w <= 0 or h <= 0:
+        return 255.0
+
+    samples: list[int] = []
+    # Sample left/right/top/bottom border strips
+    step_x = max(1, w // 30)
+    step_y = max(1, h // 40)
+    margin_x = min(12, max(1, w // 20))
+    margin_y = min(12, max(1, h // 20))
+
+    for x in range(0, w, step_x):
+        samples.append(int(gray_img.getpixel((x, min(margin_y, h - 1)))))
+        samples.append(int(gray_img.getpixel((x, max(0, h - 1 - margin_y)))))
+    for y in range(0, h, step_y):
+        samples.append(int(gray_img.getpixel((min(margin_x, w - 1), y))))
+        samples.append(int(gray_img.getpixel((max(0, w - 1 - margin_x), y))))
+    # Also include a coarse interior grid sample
+    for y in range(step_y, h, step_y * 2):
+        for x in range(step_x, w, step_x * 2):
+            samples.append(int(gray_img.getpixel((x, y))))
+
+    return float(statistics.median(samples)) if samples else 255.0
+
+
+def _preprocess_tile_image(tile_img: Any, invert: bool) -> Any:
+    """Preprocess a single grayscale Pillow tile: invert if dark, upscale by width, autocontrast & sharpen."""
+    from PIL import Image, ImageFilter, ImageOps  # type: ignore[import-not-found]
+
+    gray = tile_img.convert("L")
+    if invert:
+        gray = ImageOps.invert(gray)
+
+    # Upscale by WIDTH only (never capped by tall height!) so narrow/tall iPhone screenshots stay crisp.
+    w, h = gray.size
+    if w > 0 and w < 1400:
+        scale = min(2.0, 1800.0 / float(w))
+        if scale > 1.05:
+            new_w = max(1, int(round(w * scale)))
+            new_h = max(1, int(round(h * scale)))
+            resample = getattr(getattr(Image, "Resampling", Image), "LANCZOS", Image.BICUBIC)
+            gray = gray.resize((new_w, new_h), resample)
+
+    gray = ImageOps.autocontrast(gray, cutoff=1)
+    gray = gray.filter(ImageFilter.SHARPEN)
+    return gray
+
+
+def _prepare_tesseract_tiles(
+    src_path: str,
+    invert_override: bool | None = None,
+) -> tuple[list[str], bool]:
+    """Slice tall images and preprocess tiles to temporary PNGs.
+
+    Returns (list_of_temp_tile_paths, was_inverted).
+    """
+    try:
+        from PIL import Image, ImageOps  # type: ignore[import-not-found]
+    except ImportError:
+        return [src_path], False
+
+    tile_paths: list[str] = []
     try:
         with Image.open(src_path) as img:
             img = ImageOps.exif_transpose(img)
-            gray = img.convert("L")
+            gray_full = img.convert("L")
+            bg_lum = _estimate_background_luminance(gray_full)
+            should_invert = (bg_lum < 120.0) if invert_override is None else bool(invert_override)
 
-            # Auto-invert dark-mode screenshots (white text on dark background)
-            mean_brightness = ImageStat.Stat(gray).mean[0]
-            if mean_brightness < 110.0:
-                gray = ImageOps.invert(gray)
-
-            # Upscale narrow screenshots 2x for crisper Korean glyphs (capped for 512MB RAM safety)
-            w, h = gray.size
-            if w > 0 and w < 1200:
-                scale = min(2.0, 2200.0 / max(w, h))
-                if scale > 1.05:
-                    new_w = max(1, int(round(w * scale)))
-                    new_h = max(1, int(round(h * scale)))
-                    resample = getattr(getattr(Image, "Resampling", Image), "LANCZOS", Image.BICUBIC)
-                    gray = gray.resize((new_w, new_h), resample)
-
-            gray = ImageOps.autocontrast(gray)
-
-            with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tf:
-                out_path = tf.name
-            gray.save(out_path, format="PNG")
-            return out_path
+            tiles = _slice_tall_image(gray_full, tile_height=2200, overlap=240)
+            for tile in tiles:
+                proc_tile = _preprocess_tile_image(tile, invert=should_invert)
+                with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tf:
+                    out_path = tf.name
+                proc_tile.save(out_path, format="PNG")
+                tile_paths.append(out_path)
+            return tile_paths, should_invert
     except Exception:
+        for p in tile_paths:
+            if os.path.exists(p):
+                try:
+                    os.unlink(p)
+                except OSError:
+                    pass
+        return [src_path], False
+
+
+def _preprocess_for_tesseract(src_path: str, invert_override: bool | None = None) -> str:
+    """Preprocess a single image path for Tesseract (backwards-compatible single-path helper)."""
+    tile_paths, _ = _prepare_tesseract_tiles(src_path, invert_override=invert_override)
+    if not tile_paths:
         return src_path
+    # Clean any extra tiles if caller only asked for first
+    for extra in tile_paths[1:]:
+        if extra != src_path and os.path.exists(extra):
+            try:
+                os.unlink(extra)
+            except OSError:
+                pass
+    return tile_paths[0]
 
 
-def _extract_via_tesseract(image_bytes: bytes, filename: str = "", mime_type: str = "") -> str:
+def _run_tesseract_tsv(img_path: str, psm: int = 6) -> str:
+    """Run Tesseract in TSV mode and reconstruct crisp visual horizontal rows."""
     tesseract_bin = _find_tesseract()
     if not tesseract_bin:
         raise RuntimeError("tesseract OCR 바이너리를 찾을 수 없습니다.")
 
+    last_err = ""
+    for lang in ("kor+eng", "kor", "eng"):
+        proc = subprocess.run(
+            [tesseract_bin, img_path, "stdout", "-l", lang, "--oem", "1", "--psm", str(psm), "--dpi", "300", "tsv"],
+            capture_output=True,
+            text=True,
+            timeout=25.0,
+            check=False,
+        )
+        if proc.returncode == 0:
+            return _reconstruct_lines_from_tsv(proc.stdout or "")
+        last_err = (proc.stderr or "").strip()
+
+    raise RuntimeError(f"Tesseract TSV OCR 실행 실패: {last_err}")
+
+
+def _run_tesseract_plain(img_path: str, psm: int = 3) -> str:
+    """Run Tesseract in plain text mode."""
+    tesseract_bin = _find_tesseract()
+    if not tesseract_bin:
+        raise RuntimeError("tesseract OCR 바이너리를 찾을 수 없습니다.")
+
+    last_err = ""
+    for lang in ("kor+eng", "kor", "eng"):
+        proc = subprocess.run(
+            [tesseract_bin, img_path, "stdout", "-l", lang, "--oem", "1", "--psm", str(psm), "--dpi", "300"],
+            capture_output=True,
+            text=True,
+            timeout=25.0,
+            check=False,
+        )
+        if proc.returncode == 0:
+            return (proc.stdout or "").strip()
+        last_err = (proc.stderr or "").strip()
+
+    raise RuntimeError(f"Tesseract OCR 실행 실패: {last_err}")
+
+
+def _ocr_tiles_with_tesseract(tile_paths: list[str], mode: str, psm: int) -> str:
+    chunks: list[str] = []
+    for path in tile_paths:
+        if mode == "tsv":
+            txt = _run_tesseract_tsv(path, psm=psm)
+        else:
+            txt = _run_tesseract_plain(path, psm=psm)
+        if txt:
+            chunks.append(txt)
+    return "\n".join(chunks).strip()
+
+
+def _extract_via_tesseract(image_bytes: bytes, filename: str = "", mime_type: str = "") -> str:
+    """Single-pass Tesseract extraction using vertical tiling + TSV visual-row reconstruction."""
+    if not _find_tesseract():
+        raise RuntimeError("tesseract OCR 바이너리를 찾을 수 없습니다.")
+
     ext = _guess_image_ext(filename, mime_type, image_bytes)
     raw_tmp: str | None = None
-    prep_tmp: str | None = None
+    tile_paths: list[str] = []
     try:
         with tempfile.NamedTemporaryFile(suffix=ext, delete=False) as tf:
             tf.write(image_bytes)
             raw_tmp = tf.name
 
-        prep_tmp = _preprocess_for_tesseract(raw_tmp)
-
-        last_err = ""
-        for lang in ("kor+eng", "kor", "eng"):
-            proc = subprocess.run(
-                [tesseract_bin, prep_tmp, "stdout", "-l", lang, "--oem", "1", "--psm", "6"],
-                capture_output=True,
-                text=True,
-                timeout=25.0,
-                check=False,
-            )
-            if proc.returncode == 0:
-                return (proc.stdout or "").strip()
-            last_err = (proc.stderr or "").strip()
-
-        raise RuntimeError(f"Tesseract OCR 실행 실패: {last_err}")
+        tile_paths, _ = _prepare_tesseract_tiles(raw_tmp)
+        return _ocr_tiles_with_tesseract(tile_paths, mode="tsv", psm=6)
     finally:
-        for path in (prep_tmp, raw_tmp):
+        for path in set(tile_paths + ([raw_tmp] if raw_tmp else [])):
+            if path and os.path.exists(path):
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
+
+
+def _extract_transactions_via_tesseract_multipass(
+    image_bytes: bytes,
+    filename: str = "",
+    mime_type: str = "",
+    received_at: str | None = None,
+) -> tuple[str, list[dict[str, Any]]]:
+    """Multi-pass Tesseract OCR picking the pass yielding the most valid card transactions."""
+    from backend.sms_parser import parse_multi_card_sms
+
+    if not _find_tesseract():
+        raise RuntimeError("tesseract OCR 바이너리를 찾을 수 없습니다.")
+
+    ext = _guess_image_ext(filename, mime_type, image_bytes)
+    raw_tmp: str | None = None
+    tile_paths: list[str] = []
+    alt_tile_paths: list[str] = []
+    try:
+        with tempfile.NamedTemporaryFile(suffix=ext, delete=False) as tf:
+            tf.write(image_bytes)
+            raw_tmp = tf.name
+
+        tile_paths, was_inverted = _prepare_tesseract_tiles(raw_tmp)
+
+        best_text = ""
+        best_items: list[dict[str, Any]] = []
+
+        def _consider(txt: str) -> None:
+            nonlocal best_text, best_items
+            items = parse_multi_card_sms(txt, received_at=received_at)
+            if (len(items), len(txt)) > (len(best_items), len(best_text)):
+                best_text = txt
+                best_items = items
+
+        # Pass 1: TSV visual-row reconstruction with PSM 6
+        _consider(_ocr_tiles_with_tesseract(tile_paths, mode="tsv", psm=6))
+
+        # Pass 2 & 3: If fewer than 2 items found, also try TSV PSM 4 (variable-size column) and plain PSM 3
+        if len(best_items) < 2:
+            _consider(_ocr_tiles_with_tesseract(tile_paths, mode="tsv", psm=4))
+            _consider(_ocr_tiles_with_tesseract(tile_paths, mode="plain", psm=3))
+
+        # Pass 4: If still 0 items found (dark/light header ambiguity), retry with flipped inversion
+        if len(best_items) == 0:
+            alt_tile_paths, _ = _prepare_tesseract_tiles(raw_tmp, invert_override=not was_inverted)
+            _consider(_ocr_tiles_with_tesseract(alt_tile_paths, mode="tsv", psm=6))
+            if len(best_items) == 0:
+                _consider(_ocr_tiles_with_tesseract(alt_tile_paths, mode="tsv", psm=4))
+
+        return best_text, best_items
+    finally:
+        cleanup = set(tile_paths + alt_tile_paths + ([raw_tmp] if raw_tmp else []))
+        for path in cleanup:
             if path and os.path.exists(path):
                 try:
                     os.unlink(path)
@@ -388,6 +670,44 @@ def extract_transactions_from_image(
     """Run OCR on an image and extract 0..N Korean card transactions via parse_multi_card_sms."""
     from backend.sms_parser import parse_multi_card_sms
 
+    if not image_bytes:
+        return {
+            "ok": False,
+            "engine": "none",
+            "raw_text": "",
+            "items": [],
+            "error": "이미지 데이터가 비어 있습니다.",
+        }
+
+    # If Tier 3 Tesseract is the active engine (e.g. Render Linux Docker without GEMINI_API_KEY/swiftc),
+    # run multi-pass TSV + tiling best-result selection directly!
+    has_gemini = bool((os.environ.get("GEMINI_API_KEY") or "").strip())
+    has_macos = bool(_find_swiftc() and MAC_OCR_SWIFT_PATH.is_file())
+
+    if not has_gemini and not has_macos and _find_tesseract():
+        try:
+            raw_text, parsed_items = _extract_transactions_via_tesseract_multipass(
+                image_bytes,
+                filename=filename,
+                mime_type=mime_type,
+                received_at=received_at,
+            )
+            return {
+                "ok": True,
+                "engine": "tesseract",
+                "raw_text": raw_text,
+                "items": parsed_items,
+                "error": None,
+            }
+        except Exception as exc:
+            return {
+                "ok": False,
+                "engine": "none",
+                "raw_text": "",
+                "items": [],
+                "error": str(exc),
+            }
+
     try:
         raw_text, engine = extract_text_from_image(
             image_bytes,
@@ -396,6 +716,24 @@ def extract_transactions_from_image(
             data_dir=data_dir,
         )
     except Exception as exc:
+        # If Tier 1/2 failed but Tesseract is available, fall back to multi-pass Tesseract!
+        if _find_tesseract():
+            try:
+                raw_text, parsed_items = _extract_transactions_via_tesseract_multipass(
+                    image_bytes,
+                    filename=filename,
+                    mime_type=mime_type,
+                    received_at=received_at,
+                )
+                return {
+                    "ok": True,
+                    "engine": "tesseract",
+                    "raw_text": raw_text,
+                    "items": parsed_items,
+                    "error": None,
+                }
+            except Exception:
+                pass
         return {
             "ok": False,
             "engine": "none",

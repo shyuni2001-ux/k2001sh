@@ -703,8 +703,14 @@
             <span class="ocr-drop-sub">아이폰 사진첩 · 드래그 앤 드롭 · Mac 붙여넣기(⌘V) 지원</span>
           </label>
 
-          <!-- Thumbnail Preview Strip -->
-          <div id="ocr-thumbs" class="ocr-thumbs hidden"></div>
+          <!-- Uploaded Screenshots List (Delete ANY screenshot: success or failed) -->
+          <div id="ocr-uploads-wrap" class="ocr-uploads-wrap hidden">
+            <div class="ocr-uploads-head">
+              <span id="ocr-uploads-count" class="ocr-uploads-count tabular">업로드한 스크린샷 0장</span>
+              <button id="btn-ocr-clear-all" class="text-link-btn muted-link" type="button">전체 비우기</button>
+            </div>
+            <div id="ocr-thumbs" class="ocr-upload-cards"></div>
+          </div>
 
           <!-- Progress Banner -->
           <div id="ocr-progress" class="ocr-progress hidden" role="status" aria-live="polite">
@@ -726,14 +732,19 @@
             </div>
             <details id="ocr-raw-text-details" class="ocr-raw-details hidden">
               <summary class="ocr-raw-summary">
-                <span>인식된 원문 텍스트 보기</span>
+                <span>인식된 원본 텍스트 보기 / 수정해서 다시 인식</span>
                 <span class="accordion-chevron" aria-hidden="true">▾</span>
               </summary>
               <div class="ocr-raw-body">
-                <pre id="ocr-raw-text-content" class="raw-sms-text"></pre>
-                <button id="btn-ocr-copy-to-sms" class="btn-secondary full-width" type="button" style="margin-top:8px">
-                  아래 문자 입력 칸에 붙여넣기
-                </button>
+                <textarea id="ocr-raw-text-editor" class="form-textarea ocr-raw-editor" rows="6" placeholder="인식된 텍스트를 수정한 뒤 아래 버튼으로 여러 건을 한 번에 다시 인식할 수 있어요."></textarea>
+                <div class="ocr-raw-actions">
+                  <button id="btn-ocr-reparse" class="btn-primary flex-1" type="button">
+                    수정된 텍스트로 다건 다시 인식
+                  </button>
+                  <button id="btn-ocr-copy-to-sms" class="btn-secondary" type="button">
+                    문자 칸 복사
+                  </button>
+                </div>
               </div>
             </details>
           </div>

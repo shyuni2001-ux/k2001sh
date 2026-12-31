@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import re
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 CATEGORIES: list[str] = [
@@ -447,8 +447,11 @@ _OCR_WEB_SENDER_RE = re.compile(
 )
 _OCR_OVERSEAS_SENDER_RE = re.compile(r"[\[\(【]\s*(국외|국제)\s*발[신선]\s*[\]\)】]")
 _OCR_AMOUNT_RE = re.compile(
-    r"(?<![A-Za-z가-힣0-9:/.\-])(-?[ \t]*)([0-9lI|Oo]+(?:[ \t]*[,.][ \t]*[0-9lI|Oo]{3})+)([ \t]*원)|"
-    r"(?<![A-Za-z가-힣0-9:/.\-])(-?[ \t]*)([0-9lI|Oo]{2,7})([ \t]*원)"
+    r"(?<![A-Za-z가-힣0-9:/.\-])(-?[ \t]*)([0-9lI|Oo]+(?:[ \t]*[,.][ \t]*[0-9lI|Oo]{3})+)([ \t]*[원윈왼웬])|"
+    r"(?<![A-Za-z가-힣0-9:/.\-])(-?[ \t]*)([0-9lI|Oo]{2,7})([ \t]*[원윈왼웬])"
+)
+_OCR_AMPM_TIME_RE = re.compile(
+    r"(?<![가-힣A-Za-z])(오전|오후)[ \t]*(\d{1,2})[ \t]*:[ \t]*(\d{2})(?::(\d{2}))?(?!\d)"
 )
 _OCR_DATE_RE = re.compile(
     r"(?<![A-Za-z가-힣0-9])([0-9OoIl]{2,4})([/.\-])([0-9OoIl]{1,2})(?:([/.\-])([0-9OoIl]{1,2}))?(?![A-Za-z가-힣0-9])"
@@ -473,8 +476,24 @@ def _fix_ocr_amount_match(m: re.Match[str]) -> str:
     # In KRW amounts, a dot followed by 3 digits is an OCR dot-for-comma artifact
     fixed = re.sub(r"(?<=\d)\.(?=\d{3}(?:[,.]|$))", ",", fixed)
     sign_clean = "-" if "-" in sign else ""
-    won_clean = "원" if won.strip() == "원" else won
+    won_clean = "원"
     return f"{sign_clean}{fixed}{won_clean}"
+
+
+def _fix_ocr_ampm_time(m: re.Match[str]) -> str:
+    meridiem, h_str, mi_str, s_str = m.group(1), m.group(2), m.group(3), m.group(4)
+    h, mi = int(h_str), int(mi_str)
+    if not (0 <= h <= 23 and 0 <= mi <= 59):
+        return m.group(0)
+    if meridiem == "오전":
+        if h == 12:
+            h = 0
+    else:  # 오후
+        if 1 <= h <= 11:
+            h += 12
+    if s_str is not None:
+        return f"{h:02d}:{mi:02d}:{int(s_str):02d}"
+    return f"{h:02d}:{mi:02d}"
 
 
 def _fix_ocr_date_match(m: re.Match[str]) -> str:
@@ -545,6 +564,14 @@ def normalize_ocr_text(text: str) -> str:
     out = _OCR_DATE_RE.sub(_fix_ocr_date_match, out)
     out = _OCR_TIME_RE.sub(_fix_ocr_time_match, out)
 
+    # Convert Korean AM/PM times ("오후 2:15" -> "14:15", "오전 9:30" -> "09:30")
+    out = _OCR_AMPM_TIME_RE.sub(_fix_ocr_ampm_time, out)
+
+    # Normalize Korean middle-dot / bullet separators consistently ("•", "ㆍ" -> " · ")
+    out = re.sub(r"[ \t]*[·•ㆍ][ \t]*", " · ", out)
+    # Normalize spaced pipe separators (" | ") without touching digits
+    out = re.sub(r"(?<=\s)\|(?=\s)", "·", out)
+
     # Collapse excessive spaces within lines while keeping newlines intact
     lines = [re.sub(r"[ \t]{2,}", " ", ln).strip() for ln in out.split("\n")]
     return "\n".join(lines).strip()
@@ -558,9 +585,9 @@ _BANK_TRANSFER_ONLY_RE = re.compile(
 )
 
 _CANCEL_RE = re.compile(
-    r"(?:승인\s*취소|결제\s*취소|매출\s*취소|부분\s*취소|전체\s*취소|취소\s*승인|"
-    r"거래\s*취소|카드\s*취소|체크\s*취소|해외\s*취소|\[취소\]|"
-    r"(?:^|[\s\)\]0-9가-힣])취소(?=$|[\s\(\[,.:0-9\-]))"
+    r"(?:승인\s*취소|결제\s*취소|매출\s*취소|부분\s*취소|전체\s*취소|취소\s*승인|취소\s*완료|"
+    r"거래\s*취소|카드\s*취소|체크\s*취소|해외\s*취소|\[취소\]|환불|"
+    r"(?:^|[\s\)\]0-9가-힣·•|])취소(?=$|[\s\(\[,.:0-9\-·•|]))"
 )
 
 _ACCUMULATED_RE = re.compile(
@@ -1577,7 +1604,14 @@ def _extract_accumulated_and_strip(text: str) -> tuple[int | None, str]:
     return acc_amount, cleaned
 
 
-def _extract_amount_and_currency(text: str) -> tuple[int | None, str, bool]:
+_BARE_COMMA_AMOUNT_RE = re.compile(
+    r"(?<![가-힣A-Za-z0-9:/.\-])(-?[ \t]*)(\d{1,3}(?:,\d{3})+)(?![\d,A-Za-z가-힣%])"
+)
+
+
+def _extract_amount_and_currency(
+    text: str, *, allow_bare_comma: bool = False
+) -> tuple[int | None, str, bool]:
     """Return (raw_amount_int, currency, is_negative_amount)."""
     foreign_currency: str | None = None
     foreign_val: float | None = None
@@ -1635,6 +1669,19 @@ def _extract_amount_and_currency(text: str) -> tuple[int | None, str, bool]:
         rate = APPROX_KRW_RATES.get(foreign_currency, 1.0)
         converted_krw = max(1, int(round(foreign_val * rate)))
         return converted_krw, foreign_currency, foreign_neg
+
+    if allow_bare_comma:
+        # Match comma-formatted amounts when OCR drops '원' (e.g. "6,500", "-45,900")
+        matches = list(_BARE_COMMA_AMOUNT_RE.finditer(text))
+        if matches:
+            # Prefer the last comma amount on the line/row (right-column amount)
+            bm = matches[-1]
+            is_neg = "-" in bm.group(1)
+            digits = bm.group(2).replace(",", "")
+            if digits.isdigit():
+                val_int = int(digits)
+                if 100 <= val_int <= 999_999_999:
+                    return val_int, "KRW", is_neg
 
     return None, "KRW", False
 
@@ -1725,7 +1772,9 @@ def _strip_merchant_edges(s: str) -> str:
     return s
 
 
-def _extract_merchant(cleaned_no_acc: str) -> tuple[str, bool]:
+def _extract_merchant(
+    cleaned_no_acc: str, *, strip_bare_comma: bool = False
+) -> tuple[str, bool]:
     # 1. Explicit label like 가맹점: 스타벅스 / 사용처: 쿠팡 / 이용처: GS25
     m = re.search(
         r"(?:가맹점명?|사용처|이용처|결제처)\s*[:：]?\s*([^\n]+)",
@@ -1736,6 +1785,8 @@ def _extract_merchant(cleaned_no_acc: str) -> tuple[str, bool]:
         cand = _DT_FULL_RE.sub(" ", cand)
         cand = _DT_MD_TIME_RE.sub(" ", cand)
         cand = _KRW_AMOUNT_RE.sub(" ", cand)
+        if strip_bare_comma:
+            cand = _BARE_COMMA_AMOUNT_RE.sub(" ", cand)
         cand = _INSTALLMENT_RE.sub(" ", cand)
         cand = _strip_merchant_edges(cand)
         if cand:
@@ -1760,6 +1811,8 @@ def _extract_merchant(cleaned_no_acc: str) -> tuple[str, bool]:
         work = _FOREIGN_CODE_AFTER_RE.sub(" ", work)
         work = _FOREIGN_SYMBOL_RE.sub(" ", work)
         work = _FOREIGN_KO_RE.sub(" ", work)
+        if strip_bare_comma:
+            work = _BARE_COMMA_AMOUNT_RE.sub(" ", work)
         work = _INSTALLMENT_RE.sub(" ", work)
 
         for pat in _HEADER_STRIP_PATTERNS:
@@ -1768,13 +1821,13 @@ def _extract_merchant(cleaned_no_acc: str) -> tuple[str, bool]:
         # Strip leftover isolated time like 14:23
         work = re.sub(r"(?<!\d)\d{1,2}:\d{2}(?::\d{2})?(?!\d)", " ", work)
         # Strip isolated single Korean status words left at edges
-        work = re.sub(r"(?:^|(?<=\s))(?:승인|취소|결제|사용|원|님)(?=$|\s)", " ", work)
+        work = re.sub(r"(?:^|(?<=\s))(?:승인|취소|결제|사용|원|님|환불)(?=$|\s)", " ", work)
 
         work = _strip_merchant_edges(work)
         if not work:
             continue
         # Reject pure digits / punctuation / phone numbers
-        if re.fullmatch(r"[\d\s\-.,*:/()]+", work):
+        if re.fullmatch(r"[\d\s\-.,*:/()·•|]+", work):
             continue
         # Reject lone 1-char punctuation/symbol noise
         if len(work) == 1 and not re.match(r"[가-힣A-Za-z]", work):
@@ -1850,6 +1903,8 @@ def _parse_single_card_sms(
     fallback_card_company: str | None = None,
     fallback_payment_method: str | None = None,
     allow_usage_row: bool = False,
+    allow_bare_comma: bool = False,
+    explicit_merchant: str | None = None,
 ) -> dict[str, Any]:
     """Internal single-transaction parser shared by parse_card_sms and parse_multi_card_sms."""
     raw_sms = text if isinstance(text, str) else ""
@@ -1886,7 +1941,7 @@ def _parse_single_card_sms(
 
     # Reject pure bank deposit/withdrawal alerts without card transaction signal
     if _BANK_TRANSFER_ONLY_RE.search(normalized_text) and not re.search(
-        r"(?:승인|결제|할부|일시불|취소|체크카드|신용카드)", normalized_text
+        r"(?:승인|결제|할부|일시불|취소|환불|체크카드|신용카드)", normalized_text
     ):
         return _fail_result(
             raw_sms, sender_clean, "계좌 입출금 알림으로 카드 결제 문자가 아닙니다.", default_iso
@@ -1896,25 +1951,41 @@ def _parse_single_card_sms(
     accumulated_amount, text_no_acc = _extract_accumulated_and_strip(normalized_text)
 
     # Extract transaction amount & currency
-    raw_amount, currency, is_neg_amount = _extract_amount_and_currency(text_no_acc)
+    raw_amount, currency, is_neg_amount = _extract_amount_and_currency(
+        text_no_acc, allow_bare_comma=allow_bare_comma
+    )
     if raw_amount is None or raw_amount <= 0:
         return _fail_result(
             raw_sms, sender_clean, "결제 금액을 찾을 수 없습니다.", default_iso
         )
 
-    # Date & time
+    # Date & time (also handle time-only like "14:23" in usage rows using ref_dt's date)
     tx_datetime, found_dt = _extract_datetime(text_no_acc, ref_dt)
+    if not found_dt and allow_usage_row:
+        tm = re.search(r"(?<!\d)(\d{1,2}):(\d{2})(?::(\d{2}))?(?!\d)", text_no_acc)
+        if tm:
+            hh, mm, ss = int(tm.group(1)), int(tm.group(2)), int(tm.group(3) or 0)
+            if 0 <= hh <= 23 and 0 <= mm <= 59 and 0 <= ss <= 59:
+                dt_with_time = ref_dt.replace(hour=hh, minute=mm, second=ss)
+                tx_datetime = dt_with_time.strftime("%Y-%m-%dT%H:%M:%S")
+                found_dt = True
 
     # Must have either a recognized card company/sender, a card transaction keyword,
-    # or usage-row mode with a date/fallback context
-    if not known_company and not has_tx_signal:
-        if not (allow_usage_row and found_dt):
-            return _fail_result(
-                raw_sms, sender_clean, "카드 승인/결제 형식이 아닙니다.", default_iso
-            )
+    # or usage-row mode
+    if not known_company and not has_tx_signal and not allow_usage_row:
+        return _fail_result(
+            raw_sms, sender_clean, "카드 승인/결제 형식이 아닙니다.", default_iso
+        )
 
-    # Determine approval vs cancel
-    is_cancel = bool(_CANCEL_RE.search(normalized_text)) or is_neg_amount
+    # Determine approval vs cancel:
+    # In card-app usage lists (Toss, Shinhan SOL, KB Pay, KakaoBank), normal spending is
+    # often displayed with a leading minus ("-12,500원"), whereas refunds/cancellations
+    # explicitly say 취소/승인취소/결제취소/환불. Standard SMS keeps minus -> cancel.
+    has_cancel_keyword = bool(_CANCEL_RE.search(normalized_text))
+    if allow_usage_row:
+        is_cancel = has_cancel_keyword
+    else:
+        is_cancel = has_cancel_keyword or is_neg_amount
     tx_type = "cancel" if is_cancel else "approval"
     signed_amount = -abs(raw_amount) if is_cancel else abs(raw_amount)
 
@@ -1925,7 +1996,13 @@ def _parse_single_card_sms(
     installment_months, found_installment = _extract_installment(text_no_acc)
 
     # Merchant, auto-category, and tax deduction fields
-    merchant, found_merchant = _extract_merchant(text_no_acc)
+    if explicit_merchant and explicit_merchant.strip():
+        merchant = explicit_merchant.strip()
+        found_merchant = True
+    else:
+        merchant, found_merchant = _extract_merchant(
+            text_no_acc, strip_bare_comma=allow_bare_comma
+        )
     category = classify_category(merchant)
     payment_method = detect_payment_method(normalized_text, card_company)
     if (
@@ -2008,34 +2085,45 @@ def parse_card_sms(
 
 _WEB_MARKER_SPLIT_RE = re.compile(r"(?=\[(?:Web발신|국외발신|국제발신)\])")
 
-# iPhone Messages date/time dividers (standalone lines only)
+# iPhone Messages date/time dividers & card-app date section headers (standalone lines only)
 _IMESSAGE_DIVIDER_RE = re.compile(
     r"^(?:"
-    r"(?:오늘|어제|그제)(?:\s+(?:오전|오후)\s*\d{1,2}:\d{2})?|"
-    r"(?:20\d{2}년\s*)?\d{1,2}월\s*\d{1,2}일(?:\s*\(?[월화수목금토일](?:요일)?\)?)?(?:\s+(?:오전|오후)\s*\d{1,2}:\d{2})?|"
+    r"(?:오늘|어제|그제)(?:\s*\(?[월화수목금토일](?:요일)?\)?)?(?:\s+(?:(?:오전|오후)\s*)?\d{1,2}:\d{2})?|"
+    r"(?:20\d{2}년\s*)?\d{1,2}월\s*\d{1,2}일(?:\s*\(?[월화수목금토일](?:요일)?\)?)?(?:\s+(?:(?:오전|오후)\s*)?\d{1,2}:\d{2})?|"
     r"(?:오전|오후)\s*\d{1,2}:\d{2}|"
-    r"20\d{2}[./\-]\d{1,2}[./\-]\d{1,2}(?:\s*\(?[월화수목금토일](?:요일)?\)?)?"
+    r"20\d{2}[./\-]\d{1,2}[./\-]\d{1,2}(?:\s*\(?[월화수목금토일](?:요일)?\)?)?|"
+    r"(?:0?[1-9]|1[0-2])[./](?:0?[1-9]|[12]\d|3[01])\s*(?:\([월화수목금토일](?:요일)?\)|[월화수목금토일]요일)"
     r")$"
 )
 
 _STANDALONE_DATE_HEADER_RE = re.compile(
-    r"^(?:(20\d{2})\s*[년./\-]\s*)?(\d{1,2})\s*[월./\-]\s*(\d{1,2})일?(?:\s*\(?[월화수목금토일](?:요일)?\)?)?$"
+    r"^(?:"
+    r"(오늘|어제|그제)(?:\s*\(?[월화수목금토일](?:요일)?\)?)?|"
+    r"(?:(20\d{2})\s*[년./\-]\s*)?(\d{1,2})\s*[월./\-]\s*(\d{1,2})일?"
+    r"(?:\s*\(?[월화수목금토일](?:요일)?\)?)?"
+    r")$"
 )
 
 _USAGE_APP_CONTEXT_RE = re.compile(
-    r"(?:이용내역|승인내역|결제내역|사용내역|거래내역|카드내역|매출내역|이용\s*목록)"
+    r"(?:이용내역|승인내역|결제내역|사용내역|거래내역|카드내역|매출내역|이용\s*목록|소비내역|지출내역)"
 )
 
 _USAGE_SUMMARY_OR_UI_LINE_RE = re.compile(
     r"^(?:"
     r"(?:총|전체|월|월간|당월|이번\s*달|합계|이용\s*합계|총\s*이용금액|총\s*결제금액|결제예정금액|청구금액).*\d.*|"
-    r".*(?:이용내역|승인내역|결제내역|사용내역|거래내역|카드내역|매출내역)$|"
+    r".*(?:이용내역|승인내역|결제내역|사용내역|거래내역|카드내역|매출내역|소비내역|지출내역)$|"
     r"20\d{2}년\s*\d{1,2}월$|"
-    r"(?:전체|최신순|과거순|필터|검색|더보기|닫기|완료|취소|확인|문자\s*메시지|SMS|iMessage|LTE|5G|Wi-Fi)$|"
+    r"(?:전체|최신순|과거순|필터|검색|더보기|닫기|완료|확인|문자\s*메시지|SMS|iMessage|LTE|5G|Wi-Fi)$|"
     r"총\s*\d+\s*건$|"
-    r"\d{1,2}:\d{2}$|"
     r"\d{4}-\d{4}\s*[>〉›]?$"
     r")$",
+    re.IGNORECASE,
+)
+
+_USAGE_SUBTITLE_KEYWORDS_RE = re.compile(
+    r"(?:일시불|\d{1,2}\s*개월|할부|무이자|승인|결제|취소|환불|정상매입|매입|국내|해외|"
+    r"신한|삼성|현대|KB|국민|우리|하나|롯데|NH|농협|BC|비씨|카카오뱅크|토스뱅크|IBK|씨티|"
+    r"카드|체크|신용|직불|현금영수증)",
     re.IGNORECASE,
 )
 
@@ -2063,16 +2151,89 @@ def _is_issuer_header_start(line: str) -> bool:
     stripped = line.strip()
     if not stripped:
         return False
-    # Ignore pure card-app title lines like "신한카드 이용내역"
-    if _USAGE_APP_CONTEXT_RE.search(stripped):
+    # Ignore card-app title lines ("신한카드 이용내역") and card-app subtitle lines ("신한카드 · 일시불")
+    if _USAGE_APP_CONTEXT_RE.search(stripped) or "·" in stripped:
         return False
     return any(p.search(stripped) for p in _ISSUER_HEADER_LINE_PATTERNS)
 
 
-def _line_has_tx_amount(line: str) -> bool:
+def _line_has_tx_amount(line: str, *, allow_bare_comma: bool = False) -> bool:
     _, cleaned = _extract_accumulated_and_strip(line)
-    amt, _, _ = _extract_amount_and_currency(cleaned)
+    amt, _, _ = _extract_amount_and_currency(cleaned, allow_bare_comma=allow_bare_comma)
     return amt is not None and amt > 0
+
+
+def _resolve_standalone_date_header(line: str, ref_dt: datetime) -> str | None:
+    """Resolve standalone date header ('12월 31일 (목)', '12.31 (목)', '오늘', '어제') -> 'YYYY/MM/DD' or 'MM/DD'."""
+    s = line.strip()
+    if not s or _line_has_tx_amount(s):
+        return None
+    dm = _STANDALONE_DATE_HEADER_RE.match(s)
+    if not dm:
+        return None
+    rel = dm.group(1)
+    if rel:
+        delta = {"오늘": 0, "어제": -1, "그제": -2}[rel]
+        target = ref_dt + timedelta(days=delta)
+        return target.strftime("%Y/%m/%d")
+    yr, mo, dy = dm.group(2), dm.group(3), dm.group(4)
+    if mo and dy and 1 <= int(mo) <= 12 and 1 <= int(dy) <= 31:
+        return f"{yr}/{int(mo):02d}/{int(dy):02d}" if yr else f"{int(mo):02d}/{int(dy):02d}"
+    return None
+
+
+def _is_usage_subtitle_line(line: str) -> bool:
+    """Return True if line is a card-app metadata/subtitle line (not a merchant name or amount).
+
+    Examples:
+      - '14:23 · 일시불'
+      - '11:05 · 신한카드 Deep Dream · 일시불'
+      - '19:40 · 3개월 할부'
+      - '12/31 14:23 · 현대카드 ZERO'
+      - '신한카드 Deep Dream · 일시불'
+      - '3개월 할부' / '승인취소' / '14:23'
+    """
+    s = line.strip()
+    if not s:
+        return False
+    if _line_has_tx_amount(s, allow_bare_comma=True):
+        return False
+    # Standalone time like "14:23"
+    if re.fullmatch(r"\d{1,2}:\d{2}(?::\d{2})?", s):
+        return True
+    # Pure installment/status/date-time line with no merchant residue
+    if not _line_has_merchant_text(s):
+        return True
+    # Starts with time or date + separator/metadata ("11:05 · 신한카드 Deep Dream · 일시불")
+    if re.match(r"^(?:\d{1,2}[./\-]\d{1,2}\s+)?\d{1,2}:\d{2}\s*(?:·|\||$)", s):
+        return True
+    # Contains middle-dot separator with card/payment metadata ("신한카드 Deep Dream · 일시불")
+    if "·" in s and _USAGE_SUBTITLE_KEYWORDS_RE.search(s):
+        parts = [p.strip() for p in s.split("·") if p.strip()]
+        # If every segment is time/date/card/installment/status or a card product name paired with issuer
+        meta_hits = sum(
+            1
+            for p in parts
+            if _USAGE_SUBTITLE_KEYWORDS_RE.search(p)
+            or _line_has_date_or_time(p)
+            or not _line_has_merchant_text(p)
+        )
+        if meta_hits == len(parts):
+            return True
+    return False
+
+
+def _block_looks_like_usage_row(block: str) -> bool:
+    """Detect whether a single-amount block is a card-app row (e.g. 2/3-line Toss/SOL row) vs SMS."""
+    lines = [ln.strip() for ln in block.splitlines() if ln.strip()]
+    if not lines:
+        return False
+    # If it starts with a classic SMS issuer approval/cancel header, treat as SMS
+    if _is_issuer_header_start(lines[0]):
+        return False
+    if any(_is_usage_subtitle_line(ln) for ln in lines):
+        return True
+    return False
 
 
 def _detect_page_defaults(
@@ -2151,7 +2312,9 @@ def _split_by_repeated_issuer_headers(chunk: str) -> list[str]:
     return ["\n".join(g).strip() for g in groups if g]
 
 
-def _split_into_candidate_blocks(normalized: str) -> list[tuple[str, str | None]]:
+def _split_into_candidate_blocks(
+    normalized: str, ref_dt: datetime
+) -> list[tuple[str, str | None]]:
     """Split OCR text into (block_text, optional_date_hint) pairs."""
     # 1. Ensure mid-line [Web발신] markers start on a new line
     prepared = _WEB_MARKER_SPLIT_RE.sub("\n", normalized)
@@ -2170,10 +2333,9 @@ def _split_into_candidate_blocks(normalized: str) -> list[tuple[str, str | None]
             if any(x.strip() for x in buf):
                 raw_chunks.append(("\n".join(buf).strip(), active_date_hint))
             buf = []
-            dm = _STANDALONE_DATE_HEADER_RE.match(line)
-            if dm:
-                yr, mo, dy = dm.group(1), dm.group(2), dm.group(3)
-                active_date_hint = f"{yr}/{mo}/{dy}" if yr else f"{mo}/{dy}"
+            resolved_hint = _resolve_standalone_date_header(line, ref_dt)
+            if resolved_hint is not None:
+                active_date_hint = resolved_hint
             else:
                 active_date_hint = None
             continue
@@ -2200,13 +2362,13 @@ def _split_into_candidate_blocks(normalized: str) -> list[tuple[str, str | None]
     return blocks
 
 
-def _count_tx_amount_lines(block: str) -> int:
+def _count_tx_amount_lines(block: str, *, allow_bare_comma: bool = False) -> int:
     count = 0
     for ln in block.splitlines():
         s = ln.strip()
         if not s or _USAGE_SUMMARY_OR_UI_LINE_RE.match(s):
             continue
-        if _line_has_tx_amount(s):
+        if _line_has_tx_amount(s, allow_bare_comma=allow_bare_comma):
             count += 1
     return count
 
@@ -2221,9 +2383,9 @@ def _line_has_date_or_time(line: str) -> bool:
     )
 
 
-def _line_has_merchant_text(line: str) -> bool:
+def _line_has_merchant_text(line: str, *, strip_bare_comma: bool = False) -> bool:
     _, no_acc = _extract_accumulated_and_strip(line)
-    _, found = _extract_merchant(no_acc)
+    _, found = _extract_merchant(no_acc, strip_bare_comma=strip_bare_comma)
     return found
 
 
@@ -2256,10 +2418,12 @@ def _parse_usage_list_block(
     received_at: str | None,
     has_page_card_context: bool,
     initial_date_str: str | None = None,
+    allow_bare_comma: bool = False,
 ) -> list[dict[str, Any]]:
-    """Extract multiple usage rows (1-line or 2-line pairs) from a card-app history screenshot."""
+    """Extract multiple usage rows (1-line, 2-line, or 3-line card-app items)."""
+    ref_dt = _parse_reference_datetime(received_at)
     raw_lines = [ln.strip() for ln in block.splitlines() if ln.strip()]
-    results: list[dict[str, Any]] = []
+    assembled: list[tuple[str, str | None]] = []  # (row_text, explicit_merchant)
     current_date_str: str | None = initial_date_str
 
     i = 0
@@ -2267,11 +2431,10 @@ def _parse_usage_list_block(
     while i < n:
         ln = raw_lines[i]
 
-        # Track standalone date section headers like "12월 30일" or "2026.12.30"
-        dm = _STANDALONE_DATE_HEADER_RE.match(ln)
-        if dm and not _line_has_tx_amount(ln):
-            yr, mo, dy = dm.group(1), dm.group(2), dm.group(3)
-            current_date_str = f"{yr}/{mo}/{dy}" if yr else f"{mo}/{dy}"
+        # Track standalone date section headers ('12월 31일 (목)', '12.31 (목)', '오늘', '어제')
+        resolved_date = _resolve_standalone_date_header(ln, ref_dt)
+        if resolved_date is not None:
+            current_date_str = resolved_date
             i += 1
             continue
 
@@ -2280,57 +2443,142 @@ def _parse_usage_list_block(
             i += 1
             continue
 
-        has_amt = _line_has_tx_amount(ln)
-        has_merch = _line_has_merchant_text(ln)
+        has_amt = _line_has_tx_amount(ln, allow_bare_comma=allow_bare_comma)
+        is_sub = _is_usage_subtitle_line(ln)
+        has_merch = (not is_sub) and _line_has_merchant_text(
+            ln, strip_bare_comma=allow_bare_comma
+        )
 
         row_parts: list[str] = []
+        explicit_merchant: str | None = None
 
         if has_amt and has_merch:
-            # Single-line row: "12/30 스타벅스 강남점 6,500원" or "스타벅스 강남점 6,500원"
+            # Pattern 1: Single-line row ("12/30 스타벅스 강남점 6,500원" or "배달의민족 28,500원")
+            _, no_acc = _extract_accumulated_and_strip(ln)
+            m_cand, m_found = _extract_merchant(no_acc, strip_bare_comma=allow_bare_comma)
+            if m_found:
+                explicit_merchant = m_cand
             row_parts.append(ln)
             i += 1
-            # Attach trailing metadata-only line (e.g. "12/30 14:20 일시불") if current line lacks date
-            if (
+            # Attach trailing subtitle line(s), e.g. "19:40 · 3개월 할부" or "11:05 · 신한카드 Deep Dream · 일시불"
+            while (
                 i < n
-                and not _line_has_date_or_time(ln)
-                and not _line_has_tx_amount(raw_lines[i])
-                and _line_has_date_or_time(raw_lines[i])
-                and not _line_has_merchant_text(raw_lines[i])
+                and _resolve_standalone_date_header(raw_lines[i], ref_dt) is None
+                and not _USAGE_SUMMARY_OR_UI_LINE_RE.match(raw_lines[i])
+                and _is_usage_subtitle_line(raw_lines[i])
             ):
                 row_parts.append(raw_lines[i])
                 i += 1
-        elif not has_amt and has_merch and i + 1 < n and _line_has_tx_amount(raw_lines[i + 1]):
-            # 2-line pair: "스타벅스 강남점\n12/30 14:20 6,500원"
-            next_ln = raw_lines[i + 1]
-            if not _USAGE_SUMMARY_OR_UI_LINE_RE.match(next_ln) and not _line_has_merchant_text(next_ln):
-                row_parts.extend([ln, next_ln])
-                i += 2
-                # Optional 3rd metadata line (installment/cancel status)
-                if (
+        elif not has_amt and has_merch:
+            # Pattern 2 & 3: Merchant line followed by optional subtitle(s) + amount line (+ optional trailing subtitle)
+            # e.g. "스타벅스 강남역점\n14:23 · 일시불\n6,500원"
+            # or   "쿠팡(주)\n11:05 · 신한카드 Deep Dream · 일시불\n-45,900원"
+            # or   "스타벅스 강남점\n12/30 14:20  6,500원"
+            # or   "올리브영 강남점\n-32,000원\n15:10 · 삼성카드 · 일시불"
+            look = i + 1
+            sub_lines: list[str] = []
+            while (
+                look < n
+                and len(sub_lines) < 2
+                and _resolve_standalone_date_header(raw_lines[look], ref_dt) is None
+                and not _USAGE_SUMMARY_OR_UI_LINE_RE.match(raw_lines[look])
+                and _is_usage_subtitle_line(raw_lines[look])
+            ):
+                sub_lines.append(raw_lines[look])
+                look += 1
+
+            if (
+                look < n
+                and not _USAGE_SUMMARY_OR_UI_LINE_RE.match(raw_lines[look])
+                and _line_has_tx_amount(raw_lines[look], allow_bare_comma=allow_bare_comma)
+                and not _line_has_merchant_text(
+                    raw_lines[look], strip_bare_comma=allow_bare_comma
+                )
+            ):
+                _, no_acc = _extract_accumulated_and_strip(ln)
+                m_cand, m_found = _extract_merchant(no_acc, strip_bare_comma=allow_bare_comma)
+                if m_found:
+                    explicit_merchant = m_cand
+                row_parts.append(ln)
+                row_parts.extend(sub_lines)
+                row_parts.append(raw_lines[look])
+                i = look + 1
+                # Attach optional trailing subtitle line after amount (e.g. "15:10 · 삼성카드 · 일시불")
+                while (
                     i < n
-                    and not _line_has_tx_amount(raw_lines[i])
-                    and not _line_has_merchant_text(raw_lines[i])
-                    and (_INSTALLMENT_RE.search(raw_lines[i]) or _CANCEL_RE.search(raw_lines[i]))
+                    and _resolve_standalone_date_header(raw_lines[i], ref_dt) is None
+                    and not _USAGE_SUMMARY_OR_UI_LINE_RE.match(raw_lines[i])
+                    and _is_usage_subtitle_line(raw_lines[i])
                 ):
                     row_parts.append(raw_lines[i])
                     i += 1
             else:
                 i += 1
                 continue
-        elif not has_amt and _line_has_date_or_time(ln) and i + 1 < n and _line_has_tx_amount(raw_lines[i + 1]):
-            # 2-line pair: "12/30 14:20\n스타벅스 강남점 6,500원"
-            row_parts.extend([ln, raw_lines[i + 1]])
-            i += 2
+        elif not has_amt and (is_sub or _line_has_date_or_time(ln)) and i + 1 < n:
+            # Pattern 4: Leading subtitle/date line followed by merchant+amount (or merchant + sub + amount)
+            nxt = raw_lines[i + 1]
+            if (
+                not _USAGE_SUMMARY_OR_UI_LINE_RE.match(nxt)
+                and _line_has_tx_amount(nxt, allow_bare_comma=allow_bare_comma)
+                and _line_has_merchant_text(nxt, strip_bare_comma=allow_bare_comma)
+            ):
+                _, no_acc = _extract_accumulated_and_strip(nxt)
+                m_cand, m_found = _extract_merchant(no_acc, strip_bare_comma=allow_bare_comma)
+                if m_found:
+                    explicit_merchant = m_cand
+                row_parts.extend([ln, nxt])
+                i += 2
+            elif (
+                not _USAGE_SUMMARY_OR_UI_LINE_RE.match(nxt)
+                and not _line_has_tx_amount(nxt, allow_bare_comma=allow_bare_comma)
+                and not _is_usage_subtitle_line(nxt)
+                and _line_has_merchant_text(nxt, strip_bare_comma=allow_bare_comma)
+            ):
+                # 4-line pattern: date/time -> merchant -> optional subtitle -> amount
+                look = i + 2
+                mid_subs: list[str] = []
+                while (
+                    look < n
+                    and len(mid_subs) < 2
+                    and _is_usage_subtitle_line(raw_lines[look])
+                ):
+                    mid_subs.append(raw_lines[look])
+                    look += 1
+                if (
+                    look < n
+                    and _line_has_tx_amount(raw_lines[look], allow_bare_comma=allow_bare_comma)
+                    and not _line_has_merchant_text(
+                        raw_lines[look], strip_bare_comma=allow_bare_comma
+                    )
+                ):
+                    _, no_acc = _extract_accumulated_and_strip(nxt)
+                    m_cand, m_found = _extract_merchant(
+                        no_acc, strip_bare_comma=allow_bare_comma
+                    )
+                    if m_found:
+                        explicit_merchant = m_cand
+                    row_parts.append(ln)
+                    row_parts.append(nxt)
+                    row_parts.extend(mid_subs)
+                    row_parts.append(raw_lines[look])
+                    i = look + 1
+                else:
+                    i += 1
+                    continue
+            else:
+                i += 1
+                continue
         else:
             i += 1
             continue
 
         row_text = _apply_date_hint("\n".join(row_parts), current_date_str)
+        assembled.append((row_text, explicit_merchant))
 
-        # Guard: if no page-level card context, require date/time on the row so random lists aren't parsed
-        if not has_page_card_context and not _line_has_date_or_time(row_text):
-            continue
-
+    # Parse assembled rows
+    parsed_candidates: list[dict[str, Any]] = []
+    for row_text, explicit_merchant in assembled:
         parsed = _parse_single_card_sms(
             row_text,
             sender=sender,
@@ -2338,11 +2586,33 @@ def _parse_usage_list_block(
             fallback_card_company=default_card_company or "기타카드",
             fallback_payment_method=default_payment_method,
             allow_usage_row=True,
+            allow_bare_comma=allow_bare_comma,
+            explicit_merchant=explicit_merchant,
         )
         if parsed["parsed"]:
-            results.append(parsed)
+            parsed_candidates.append(parsed)
 
-    return results
+    if not parsed_candidates:
+        return []
+
+    # Guard against non-card plain lists (e.g. "오늘 장볼 것\n사과 5,000원\n우유 3,000원"):
+    # Accept if page has card/usage context, OR any row has date/time/card/payment signal,
+    # OR >= 2 recognized commercial merchants (cropped card-app screenshot with no header!).
+    has_strong_signal = has_page_card_context or bool(initial_date_str)
+    if not has_strong_signal:
+        has_row_meta = any(
+            _line_has_date_or_time(rt)
+            or bool(_CARD_TX_SIGNAL_RE.search(rt))
+            or bool(re.search(r"-\s*[\d,]+", rt))
+            for rt, _ in assembled
+        )
+        recognized_merchants = sum(
+            1 for item in parsed_candidates if item["category"] != "기타"
+        )
+        if not has_row_meta and recognized_merchants < 2:
+            return []
+
+    return parsed_candidates
 
 
 def parse_multi_card_sms(
@@ -2358,25 +2628,37 @@ def parse_multi_card_sms(
     if not normalized:
         return []
 
+    ref_dt = _parse_reference_datetime(received_at)
     page_company, page_method, inferred_sender = _detect_page_defaults(normalized, sender)
+    has_usage_app_header = bool(_USAGE_APP_CONTEXT_RE.search(normalized))
     has_page_card_context = bool(
         page_company
-        or _USAGE_APP_CONTEXT_RE.search(normalized)
+        or has_usage_app_header
         or _CARD_TX_SIGNAL_RE.search(normalized)
     )
+    # Enable bare comma-formatted amounts without '원' when the screenshot looks like a
+    # multi-row usage list (2+ comma amounts or explicit card-app history header)
+    total_bare_amount_lines = _count_tx_amount_lines(normalized, allow_bare_comma=True)
+    allow_bare_comma = total_bare_amount_lines >= 2 or has_usage_app_header
 
-    blocks = _split_into_candidate_blocks(normalized)
+    blocks = _split_into_candidate_blocks(normalized, ref_dt)
     collected: list[dict[str, Any]] = []
 
     for block, date_hint in blocks:
         if not block.strip():
             continue
 
-        tx_amount_lines = _count_tx_amount_lines(block)
+        tx_amount_lines = _count_tx_amount_lines(block, allow_bare_comma=allow_bare_comma)
         has_web_tag = bool(re.search(r"\[(?:Web발신|국외발신|국제발신)\]", block))
 
-        # Multi-row card-app usage history block
-        if tx_amount_lines >= 2 and not has_web_tag:
+        # Multi-row card-app usage history block, OR single usage-style card-app block
+        if not has_web_tag and (
+            tx_amount_lines >= 2
+            or (
+                tx_amount_lines >= 1
+                and (has_usage_app_header or _block_looks_like_usage_row(block))
+            )
+        ):
             row_items = _parse_usage_list_block(
                 block,
                 default_card_company=page_company,
@@ -2385,6 +2667,7 @@ def parse_multi_card_sms(
                 received_at=received_at,
                 has_page_card_context=has_page_card_context,
                 initial_date_str=date_hint,
+                allow_bare_comma=allow_bare_comma,
             )
             if row_items:
                 collected.extend(row_items)
@@ -2414,11 +2697,12 @@ def parse_multi_card_sms(
                 received_at=received_at,
                 has_page_card_context=has_page_card_context,
                 initial_date_str=date_hint,
+                allow_bare_comma=allow_bare_comma,
             )
             collected.extend(row_items)
 
     # Final fallback: try parsing the whole normalized blob directly as 1 SMS
-    # (or as a whole usage-history list if splitting fragmented 2-line pairs)
+    # (or as a whole usage-history list if splitting fragmented 2/3-line pairs)
     if not collected:
         direct = _parse_single_card_sms(
             normalized,
@@ -2439,6 +2723,7 @@ def parse_multi_card_sms(
                     sender=inferred_sender,
                     received_at=received_at,
                     has_page_card_context=has_page_card_context,
+                    allow_bare_comma=allow_bare_comma,
                 )
             )
 

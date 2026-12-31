@@ -106,8 +106,9 @@
     lastParsedPreview: null,
     ocr: {
       busy: false,
-      lastResult: null,
-      selectedIndices: new Set()
+      uploads: [],
+      engine: "OCR",
+      nextUploadId: 1
     },
     isOffline: false,
     sseState: "connecting",
@@ -1646,6 +1647,8 @@
   }
 
   async function compressImageToBase64(file) {
+    const MAX_WIDTH = 1500;
+    const MAX_ORIGINAL_BYTES = 3.5 * 1024 * 1024;
     const filename = (file && file.name) || "screenshot.png";
     const origMime = (file && file.type) || "image/png";
 
@@ -1658,20 +1661,14 @@
 
     const dataUrl = await readFileAsDataURL(file);
     const fileSize = Number(file && file.size) || 0;
+    const isStandardWebImage = /^image\/(png|jpeg|jpg|webp)$/i.test(origMime);
 
-    // Keep crisp small PNGs untouched for sharpest Korean OCR accuracy
-    if ((origMime === "image/png" && fileSize > 0 && fileSize < 400 * 1024) || typeof Image === "undefined") {
+    if (typeof Image === "undefined") {
       return { filename, data_base64: dataUrl, mime_type: origMime, thumbUrl: dataUrl };
     }
 
-    // Resize large iPhone screenshots down to max 2000px via canvas
+    // Load image to inspect width ONLY (never crush tall scrolling screenshots!)
     try {
-      const canvas = document.createElement("canvas");
-      const ctx = canvas && typeof canvas.getContext === "function" ? canvas.getContext("2d") : null;
-      if (!ctx) {
-        return { filename, data_base64: dataUrl, mime_type: origMime, thumbUrl: dataUrl };
-      }
-
       const img = await new Promise((resolve, reject) => {
         const el = new Image();
         el.onload = () => resolve(el);
@@ -1679,21 +1676,32 @@
         el.src = dataUrl;
       });
 
-      const maxDim = 2000;
       let w = img.naturalWidth || img.width || 0;
       let h = img.naturalHeight || img.height || 0;
       if (w <= 0 || h <= 0) {
         return { filename, data_base64: dataUrl, mime_type: origMime, thumbUrl: dataUrl };
       }
-      if (w > maxDim || h > maxDim) {
-        const scale = maxDim / Math.max(w, h);
-        w = Math.max(1, Math.round(w * scale));
+
+      // If width <= 1500 and size < 3.5MB (PNG/JPEG/WebP), keep razor-sharp original bytes untouched!
+      if (w <= MAX_WIDTH && isStandardWebImage && fileSize < MAX_ORIGINAL_BYTES) {
+        return { filename, data_base64: dataUrl, mime_type: origMime, thumbUrl: dataUrl };
+      }
+
+      const canvas = document.createElement("canvas");
+      const ctx = canvas && typeof canvas.getContext === "function" ? canvas.getContext("2d") : null;
+      if (!ctx) {
+        return { filename, data_base64: dataUrl, mime_type: origMime, thumbUrl: dataUrl };
+      }
+
+      if (w > MAX_WIDTH) {
+        const scale = MAX_WIDTH / w;
+        w = MAX_WIDTH;
         h = Math.max(1, Math.round(h * scale));
       }
       canvas.width = w;
       canvas.height = h;
       ctx.drawImage(img, 0, 0, w, h);
-      const outUrl = canvas.toDataURL("image/jpeg", 0.9);
+      const outUrl = canvas.toDataURL("image/jpeg", 0.94);
       return {
         filename,
         data_base64: outUrl,
@@ -1705,107 +1713,202 @@
     }
   }
 
-  function renderOcrThumbnails(encodedImages) {
-    const wrap = $("ocr-thumbs");
-    if (!wrap) return;
-    if (!encodedImages || encodedImages.length === 0) {
-      wrap.innerHTML = "";
+  // Expose helper for diagnostics/testing
+  window.compressImageToBase64 = compressImageToBase64;
+
+  function recomputeUploadCounts(upload) {
+    const items = Array.isArray(upload.items) ? upload.items : [];
+    upload.detectedCount = items.length;
+    upload.createdCount = items.filter((it) => it.status === "created").length;
+    upload.duplicateCount = items.filter((it) => it.status === "duplicate").length;
+    if (upload.status !== "processing" && upload.status !== "error") {
+      upload.status = items.length > 0 ? "success" : "empty";
+    }
+  }
+
+  function getAllOcrItems() {
+    const flat = [];
+    state.ocr.uploads.forEach((u) => {
+      (u.items || []).forEach((it) => flat.push({ upload: u, item: it }));
+    });
+    return flat;
+  }
+
+  function renderOcrUploads() {
+    const wrap = $("ocr-uploads-wrap");
+    const countEl = $("ocr-uploads-count");
+    const listEl = $("ocr-thumbs");
+    if (!wrap || !listEl) return;
+
+    const uploads = state.ocr.uploads;
+    if (!uploads || uploads.length === 0) {
       wrap.classList.add("hidden");
+      listEl.innerHTML = "";
       return;
     }
-    wrap.innerHTML = encodedImages
-      .map(
-        (img) => `
-          <div class="ocr-thumb-item" title="${escapeHtml(img.filename)}">
-            <img src="${escapeHtml(img.thumbUrl)}" alt="${escapeHtml(img.filename)}" />
-          </div>
-        `
-      )
-      .join("");
+
     wrap.classList.remove("hidden");
+    countEl.textContent = `업로드한 스크린샷 ${uploads.length}장`;
+
+    listEl.innerHTML = uploads
+      .map((u) => {
+        let badgeText = "분석 중...";
+        if (u.status === "success") {
+          badgeText = `${u.detectedCount}건 인식됨`;
+        } else if (u.status === "empty") {
+          badgeText = "인식 실패 (0건)";
+        } else if (u.status === "error") {
+          badgeText = u.errorMsg ? `오류: ${u.errorMsg}` : "인식 실패 (오류)";
+        }
+        const thumbHtml = u.thumbUrl
+          ? `<img src="${escapeHtml(u.thumbUrl)}" alt="${escapeHtml(u.filename)}" />`
+          : `<div style="width:100%;height:100%;display:flex;align-items:center;justify-content:center;font-size:18px">📝</div>`;
+
+        return `
+          <div class="ocr-upload-card ${escapeHtml(u.status)}" data-ocr-upload-id="${escapeHtml(u.id)}">
+            <div class="ocr-upload-thumb">${thumbHtml}</div>
+            <div class="ocr-upload-meta">
+              <div class="ocr-upload-name" title="${escapeHtml(u.filename)}">${escapeHtml(u.filename)}</div>
+              <span class="ocr-upload-badge ${escapeHtml(u.status)} tabular">${escapeHtml(badgeText)}</span>
+            </div>
+            <button type="button" class="ocr-upload-del-btn" data-ocr-del-upload="${escapeHtml(u.id)}" aria-label="${escapeHtml(u.filename)} 삭제">삭제 ✕</button>
+          </div>
+        `;
+      })
+      .join("");
+
+    listEl.querySelectorAll(".ocr-upload-del-btn").forEach((btn) => {
+      btn.addEventListener("click", () => handleDeleteOcrUpload(btn.dataset.ocrDelUpload));
+    });
   }
 
   function updateOcrSaveSelectedButton() {
     const btn = $("btn-ocr-save-selected");
     if (!btn) return;
-    const count = state.ocr.selectedIndices.size;
+    const count = getAllOcrItems().filter(({ item }) => item.status === "ready" && item.selected).length;
     btn.textContent = `선택한 ${count}건 한 번에 등록하기`;
     btn.disabled = count === 0;
   }
 
-  function renderOcrResults() {
-    const data = state.ocr.lastResult;
+  function syncOcrRawTextEditor(autoOpenWhenEmpty = false) {
+    const rawDetails = $("ocr-raw-text-details");
+    const editor = $("ocr-raw-text-editor");
+    if (!rawDetails || !editor) return;
+
+    const textBlocks = state.ocr.uploads
+      .filter((u) => u.rawText && u.rawText.trim())
+      .map((u) => {
+        const hdr = state.ocr.uploads.length > 1 ? `--- ${u.filename} (${u.detectedCount}건) ---\n` : "";
+        return hdr + u.rawText.trim();
+      });
+
+    const combined = textBlocks.join("\n\n");
+    if (combined) {
+      editor.value = combined;
+      rawDetails.classList.remove("hidden");
+      if (autoOpenWhenEmpty) rawDetails.open = true;
+    } else if (state.ocr.uploads.length > 0) {
+      editor.value = "";
+      rawDetails.classList.remove("hidden");
+      if (autoOpenWhenEmpty) rawDetails.open = true;
+    } else {
+      editor.value = "";
+      rawDetails.classList.add("hidden");
+    }
+  }
+
+  function renderOcrResults(autoOpenRawOnEmpty = false) {
+    renderOcrUploads();
     const card = $("ocr-results-card");
-    if (!card || !data) return;
+    if (!card) return;
+
+    if (state.ocr.uploads.length === 0) {
+      card.classList.add("hidden");
+      syncOcrRawTextEditor(false);
+      return;
+    }
 
     card.classList.remove("hidden");
-    $("ocr-engine-badge").textContent = getFriendlyOcrEngineName(data.engine);
+    $("ocr-engine-badge").textContent = getFriendlyOcrEngineName(state.ocr.engine);
 
-    const items = Array.isArray(data.items) ? data.items : [];
-    const detected = Number(data.detected_count ?? items.length);
-    const created = Number(data.created_count || 0);
-    const dup = Number(data.duplicate_count || 0);
-    const isAutoSave = Boolean(data.auto_save);
+    const flat = getAllOcrItems();
+    const detected = flat.length;
+    const created = flat.filter(({ item }) => item.status === "created").length;
+    const dup = flat.filter(({ item }) => item.status === "duplicate").length;
+    const ready = flat.filter(({ item }) => item.status === "ready").length;
 
     if (detected === 0) {
       $("ocr-results-summary").textContent = "인식된 카드 내역 0건";
-    } else if (isAutoSave) {
-      const dupText = dup > 0 ? ` (중복 ${dup}건 제외)` : "";
-      $("ocr-results-summary").textContent = `총 ${detected}건 인식 · ${created}건 자동 등록 완료${dupText}`;
-    } else {
+    } else if (ready > 0 && created === 0) {
       const dupText = dup > 0 ? ` (중복 ${dup}건)` : "";
       $("ocr-results-summary").textContent = `총 ${detected}건 인식 · 등록할 내역을 선택하세요${dupText}`;
+    } else {
+      const parts = [`총 ${detected}건 인식`];
+      if (created > 0) parts.push(`${created}건 자동 등록 완료`);
+      if (ready > 0) parts.push(`${ready}건 대기`);
+      const dupText = dup > 0 ? ` (중복 ${dup}건 제외)` : "";
+      $("ocr-results-summary").textContent = parts.join(" · ") + dupText;
     }
 
     const listEl = $("ocr-results-list");
-    if (items.length === 0) {
+    if (flat.length === 0) {
       listEl.innerHTML = `
         <div class="ocr-empty-note">
           사진에서 카드 승인 내역을 찾지 못했어요.<br />
-          글자가 잘 보이도록 확대 캡처해 다시 올려보세요.
+          위의 <strong>삭제 ✕</strong> 버튼으로 실패한 스크린샷을 지우거나, 아래 원본 텍스트를 살짝 고쳐 <strong>다건 다시 인식</strong>을 눌러보세요.
         </div>
       `;
     } else {
-      listEl.innerHTML = items
-        .map((item, idx) => {
+      listEl.innerHTML = flat
+        .map(({ item }) => {
           const tx = item.transaction || item.parsed || {};
           const brand = getCardBrand(tx.card_company);
           const pm = PAYMENT_METHOD_META[tx.payment_method] || PAYMENT_METHOD_META.credit;
           const isCancel = tx.tx_type === "cancel" || Number(tx.amount) < 0;
           const inst = Number(tx.installment_months || 0);
           const dtShort = String(tx.tx_datetime || "").replace("T", " ").slice(5, 16);
-          const status = item.status || (isAutoSave ? "created" : "ready");
+          const status = item.status || "ready";
 
           const statusLabel =
             status === "created" ? "자동 등록됨 ✓" : status === "duplicate" ? "중복 제외" : "등록 대기";
-          const showCheckbox = !isAutoSave && status === "ready";
-          const checkedAttr = state.ocr.selectedIndices.has(idx) ? "checked" : "";
-          const clickable = Boolean(item.transaction && item.transaction.id) && status !== "ready";
+          const showCheckbox = status === "ready";
+          const checkedAttr = item.selected ? "checked" : "";
+          const canEdit = Boolean(item.transaction && item.transaction.id);
 
           return `
-            <div class="ocr-res-row ${clickable ? "clickable" : ""}" data-ocr-idx="${idx}">
-              <div class="ocr-res-left">
-                ${
-                  showCheckbox
-                    ? `<input type="checkbox" class="ocr-res-check" data-ocr-check="${idx}" ${checkedAttr} aria-label="${escapeHtml(tx.merchant || "거래")} 선택" />`
-                    : `<span class="card-pill-dot" style="background:${brand.color}"></span>`
-                }
-                <div class="ocr-res-info">
-                  <div class="ocr-res-merchant-line">
-                    <span class="ocr-res-merchant">${escapeHtml(tx.merchant || "가맹점")}</span>
-                    ${isCancel ? `<span class="tx-badge cancel">취소</span>` : ""}
-                    ${inst > 0 ? `<span class="tx-badge inst">${inst}개월</span>` : ""}
-                  </div>
-                  <div class="ocr-res-sub">
-                    <span>${escapeHtml(tx.card_company || "기타카드")}</span>
-                    <span class="tx-badge ${pm.cls}">${escapeHtml(pm.short)}</span>
-                    <span class="tabular">${escapeHtml(dtShort)}</span>
+            <div class="ocr-res-row-wrap" data-ocr-item-id="${escapeHtml(item.itemId)}">
+              <div class="ocr-res-top">
+                <div class="ocr-res-left">
+                  ${
+                    showCheckbox
+                      ? `<input type="checkbox" class="ocr-res-check" data-ocr-check="${escapeHtml(item.itemId)}" ${checkedAttr} aria-label="${escapeHtml(tx.merchant || "거래")} 선택" />`
+                      : `<span class="card-pill-dot" style="background:${brand.color}"></span>`
+                  }
+                  <div class="ocr-res-info">
+                    <div class="ocr-res-merchant-line">
+                      <span class="ocr-res-merchant">${escapeHtml(tx.merchant || "가맹점")}</span>
+                      ${isCancel ? `<span class="tx-badge cancel">취소</span>` : ""}
+                      ${inst > 0 ? `<span class="tx-badge inst">${inst}개월</span>` : ""}
+                    </div>
+                    <div class="ocr-res-sub">
+                      <span>${escapeHtml(tx.card_company || "기타카드")}</span>
+                      <span class="tx-badge ${pm.cls}">${escapeHtml(pm.short)}</span>
+                      <span class="tabular">${escapeHtml(dtShort)}</span>
+                    </div>
                   </div>
                 </div>
+                <div class="ocr-res-right">
+                  <div class="ocr-res-amt ${isCancel ? "cancel" : ""} tabular">${isCancel ? C.formatSignedKRW(tx.amount) : C.formatKRW(tx.amount)}</div>
+                  <span class="ocr-status-pill ${escapeHtml(status)}">${escapeHtml(statusLabel)}</span>
+                </div>
               </div>
-              <div class="ocr-res-right">
-                <div class="ocr-res-amt ${isCancel ? "cancel" : ""} tabular">${isCancel ? C.formatSignedKRW(tx.amount) : C.formatKRW(tx.amount)}</div>
-                <span class="ocr-status-pill ${escapeHtml(status)}">${escapeHtml(statusLabel)}</span>
+              <div class="ocr-res-actions">
+                ${
+                  canEdit
+                    ? `<button type="button" class="ocr-mini-btn" data-ocr-edit-item="${escapeHtml(item.itemId)}">수정</button>`
+                    : ""
+                }
+                <button type="button" class="ocr-mini-btn danger" data-ocr-del-item="${escapeHtml(item.itemId)}">삭제</button>
               </div>
             </div>
           `;
@@ -1814,48 +1917,103 @@
 
       listEl.querySelectorAll(".ocr-res-check").forEach((cb) => {
         cb.addEventListener("change", (e) => {
-          const idx = Number(cb.dataset.ocrCheck);
-          if (e.target.checked) state.ocr.selectedIndices.add(idx);
-          else state.ocr.selectedIndices.delete(idx);
+          const entry = getAllOcrItems().find(({ item }) => item.itemId === cb.dataset.ocrCheck);
+          if (entry) entry.item.selected = Boolean(e.target.checked);
           updateOcrSaveSelectedButton();
         });
       });
 
-      listEl.querySelectorAll(".ocr-res-row.clickable").forEach((row) => {
-        row.addEventListener("click", (e) => {
-          if (e.target && e.target.classList && e.target.classList.contains("ocr-res-check")) return;
-          const idx = Number(row.dataset.ocrIdx);
-          const item = items[idx];
-          if (item && item.transaction && item.transaction.id) {
-            openTxModal(item.transaction);
+      listEl.querySelectorAll("[data-ocr-edit-item]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const entry = getAllOcrItems().find(({ item }) => item.itemId === btn.dataset.ocrEditItem);
+          if (entry && entry.item.transaction && entry.item.transaction.id) {
+            openTxModal(entry.item.transaction);
           }
         });
       });
+
+      listEl.querySelectorAll("[data-ocr-del-item]").forEach((btn) => {
+        btn.addEventListener("click", () => handleDeleteOcrItem(btn.dataset.ocrDelItem));
+      });
     }
 
-    // Preview batch save button
-    const hasReady = !isAutoSave && items.some((it) => it.status === "ready");
+    const hasReady = ready > 0;
     $("ocr-preview-actions").classList.toggle("hidden", !hasReady);
     if (hasReady) updateOcrSaveSelectedButton();
 
-    // Collapsible raw OCR text
-    const rawTexts = Array.isArray(data.raw_texts) ? data.raw_texts : [];
-    const combinedRaw = rawTexts
-      .map((rt) => {
-        const hdr = rawTexts.length > 1 ? `--- ${rt.filename || "이미지"} (${rt.count || 0}건) ---\n` : "";
-        return hdr + (rt.text || "").trim();
-      })
-      .filter((t) => t.trim())
-      .join("\n\n");
+    syncOcrRawTextEditor(autoOpenRawOnEmpty && detected === 0);
+  }
 
-    const rawDetails = $("ocr-raw-text-details");
-    if (combinedRaw) {
-      $("ocr-raw-text-content").textContent = combinedRaw;
-      rawDetails.classList.remove("hidden");
-    } else {
-      $("ocr-raw-text-content").textContent = "";
-      rawDetails.classList.add("hidden");
+  async function handleDeleteOcrUpload(uploadId) {
+    const upload = state.ocr.uploads.find((u) => u.id === uploadId);
+    if (!upload) return;
+
+    const createdItems = (upload.items || []).filter(
+      (it) => it.status === "created" && it.transaction && it.transaction.id
+    );
+
+    const removeUploadOnly = () => {
+      state.ocr.uploads = state.ocr.uploads.filter((u) => u.id !== uploadId);
+      renderOcrResults(false);
+    };
+
+    if (createdItems.length === 0) {
+      removeUploadOnly();
+      showToast("스크린샷을 삭제했어요.");
+      return;
     }
+
+    openConfirm(
+      "스크린샷 및 등록 내역 삭제",
+      `"${upload.filename}" 스크린샷과 함께 자동 등록된 ${createdItems.length}건의 내역도 삭제할까요?`,
+      "함께 삭제하기",
+      async () => {
+        let deletedCount = 0;
+        for (const it of createdItems) {
+          const res = await apiFetch(`/api/transactions/${encodeURIComponent(it.transaction.id)}`, {
+            method: "DELETE"
+          });
+          if (res.authRequired) return;
+          if (res.ok) deletedCount += 1;
+        }
+        removeUploadOnly();
+        showToast(`스크린샷과 등록 내역 ${deletedCount}건을 삭제했어요.`);
+        scheduleLiveRefresh();
+      }
+    );
+  }
+
+  async function handleDeleteOcrItem(itemId) {
+    const entry = getAllOcrItems().find(({ item }) => item.itemId === itemId);
+    if (!entry) return;
+    const { upload, item } = entry;
+
+    if (item.status === "created" && item.transaction && item.transaction.id) {
+      const res = await apiFetch(`/api/transactions/${encodeURIComponent(item.transaction.id)}`, {
+        method: "DELETE"
+      });
+      if (res.authRequired) return;
+      if (!res.ok) {
+        showToast((res.data && res.data.error) || "내역 삭제에 실패했습니다.", true);
+        return;
+      }
+      upload.items = (upload.items || []).filter((it) => it.itemId !== itemId);
+      recomputeUploadCounts(upload);
+      renderOcrResults(false);
+      showToast("내역을 삭제했어요.");
+      scheduleLiveRefresh();
+    } else {
+      upload.items = (upload.items || []).filter((it) => it.itemId !== itemId);
+      recomputeUploadCounts(upload);
+      renderOcrResults(false);
+      showToast("항목을 목록에서 제거했어요.");
+    }
+  }
+
+  function handleClearAllOcrUploads() {
+    state.ocr.uploads = [];
+    renderOcrResults(false);
+    showToast("업로드 목록을 비웠어요 (이미 등록된 내역은 유지돼요).");
   }
 
   async function handleOcrFiles(fileList) {
@@ -1880,17 +2038,36 @@
     progressTxt.textContent = `사진 ${files.length}장에서 카드 내역 인식 중...`;
     progressEl.classList.remove("hidden");
 
+    const batchUploads = [];
     try {
       const encoded = [];
       for (const f of files) {
-        encoded.push(await compressImageToBase64(f));
+        const enc = await compressImageToBase64(f);
+        encoded.push(enc);
+        const uid = `u${state.ocr.nextUploadId++}`;
+        const rec = {
+          id: uid,
+          filename: enc.filename,
+          thumbUrl: enc.thumbUrl,
+          status: "processing",
+          autoSave: Boolean($("ocr-auto-save").checked),
+          engine: state.ocr.engine,
+          errorMsg: "",
+          detectedCount: 0,
+          createdCount: 0,
+          duplicateCount: 0,
+          rawText: "",
+          items: []
+        };
+        batchUploads.push(rec);
+        state.ocr.uploads.push(rec);
       }
-      renderOcrThumbnails(encoded);
+      renderOcrUploads();
 
       const autoSave = Boolean($("ocr-auto-save").checked);
       const res = await apiFetch("/api/sms/ocr", {
         method: "POST",
-        timeoutMs: 45000,
+        timeoutMs: 75000,
         skipWhenOffline: false,
         body: {
           images: encoded.map((img) => ({
@@ -1902,29 +2079,72 @@
         }
       });
 
-      if (res.authRequired) return;
+      if (res.authRequired) {
+        batchUploads.forEach((u) => {
+          u.status = "error";
+          u.errorMsg = "잠금 해제 필요";
+        });
+        renderOcrUploads();
+        return;
+      }
       if (res.networkError) {
+        batchUploads.forEach((u) => {
+          u.status = "error";
+          u.errorMsg = "서버 연결 필요";
+        });
+        renderOcrResults(false);
         showToast("사진 인식(OCR)은 서버 연결 시 사용할 수 있어요.", true);
         return;
       }
       if (!res.ok || !res.data || !res.data.ok) {
-        showToast((res.data && res.data.error) || "사진에서 문자를 인식하지 못했습니다.", true);
+        const errMsg = (res.data && res.data.error) || "인식 실패";
+        batchUploads.forEach((u) => {
+          u.status = "error";
+          u.errorMsg = errMsg;
+        });
+        renderOcrResults(true);
+        showToast(errMsg, true);
         return;
       }
 
-      state.ocr.lastResult = res.data;
-      state.ocr.selectedIndices = new Set();
-      (res.data.items || []).forEach((it, idx) => {
-        if (it.status === "ready") state.ocr.selectedIndices.add(idx);
+      const data = res.data;
+      state.ocr.engine = data.engine || state.ocr.engine;
+      const rawTexts = Array.isArray(data.raw_texts) ? data.raw_texts : [];
+      const respItems = Array.isArray(data.items) ? data.items : [];
+
+      // Attach raw texts and extracted items to each screenshot card in this batch
+      batchUploads.forEach((u, bIdx) => {
+        u.engine = state.ocr.engine;
+        const rt = rawTexts[bIdx] || rawTexts.find((r) => r.filename === u.filename);
+        u.rawText = rt && rt.text ? String(rt.text) : "";
       });
 
-      renderOcrResults();
+      respItems.forEach((item, idx) => {
+        const targetUpload =
+          batchUploads.find((u) => u.filename === item.filename) || batchUploads[0];
+        if (!targetUpload) return;
+        targetUpload.items.push({
+          itemId: `${targetUpload.id}_${idx}_${Date.now()}`,
+          filename: item.filename || targetUpload.filename,
+          status: item.status || (autoSave ? "created" : "ready"),
+          selected: (item.status || "ready") === "ready",
+          parsed: item.parsed || null,
+          transaction: item.transaction || null
+        });
+      });
 
-      const createdCount = Number(res.data.created_count || 0);
-      const detectedCount = Number(res.data.detected_count || 0);
-      if (autoSave && createdCount > 0) {
-        // Sync dashboard period to the newest created transaction if valid
-        const firstCreated = (res.data.items || []).find((it) => it.status === "created" && it.transaction);
+      batchUploads.forEach((u) => {
+        u.status = u.items.length > 0 ? "success" : "empty";
+        recomputeUploadCounts(u);
+      });
+
+      const batchDetected = batchUploads.reduce((acc, u) => acc + u.detectedCount, 0);
+      const batchCreated = batchUploads.reduce((acc, u) => acc + u.createdCount, 0);
+
+      renderOcrResults(batchDetected === 0);
+
+      if (autoSave && batchCreated > 0) {
+        const firstCreated = respItems.find((it) => it.status === "created" && it.transaction);
         if (firstCreated && firstCreated.transaction && firstCreated.transaction.tx_datetime) {
           const dt = String(firstCreated.transaction.tx_datetime);
           const y = Number(dt.slice(0, 4));
@@ -1935,16 +2155,21 @@
             state.quarter = Math.floor((m - 1) / 3) + 1;
           }
         }
-        showToast(`사진에서 ${createdCount}건의 카드 내역을 자동 등록했어요!`);
+        showToast(`사진에서 ${batchCreated}건의 카드 내역을 자동 등록했어요!`);
         scheduleLiveRefresh();
-      } else if (detectedCount === 0) {
-        showToast("사진에서 카드 승인 내역을 찾지 못했어요.", true);
-      } else if (autoSave && createdCount === 0) {
+      } else if (batchDetected === 0) {
+        showToast("사진에서 카드 내역을 찾지 못했어요. 아래 원본 텍스트를 수정해 다시 인식해 보세요.", true);
+      } else if (autoSave && batchCreated === 0) {
         showToast("인식된 내역이 모두 이미 등록된 중복 건이에요.");
       } else {
-        showToast(`총 ${detectedCount}건 인식 완료! 아래에서 선택해 등록하세요.`);
+        showToast(`총 ${batchDetected}건 인식 완료! 아래에서 선택해 등록하세요.`);
       }
     } catch (_) {
+      batchUploads.forEach((u) => {
+        u.status = "error";
+        u.errorMsg = "처리 오류";
+      });
+      renderOcrResults(false);
       showToast("사진을 처리하는 중 오류가 발생했습니다.", true);
     } finally {
       state.ocr.busy = false;
@@ -1952,19 +2177,89 @@
     }
   }
 
+  async function handleOcrReparseText() {
+    const editor = $("ocr-raw-text-editor");
+    const text = editor ? editor.value.trim() : "";
+    if (!text) {
+      showToast("다시 인식할 텍스트를 입력해 주세요.", true);
+      return;
+    }
+
+    const btn = $("btn-ocr-reparse");
+    btn.disabled = true;
+    try {
+      const autoSave = Boolean($("ocr-auto-save").checked);
+      const res = await apiFetch("/api/sms/parse-multi", {
+        method: "POST",
+        timeoutMs: 30000,
+        skipWhenOffline: false,
+        body: { text, auto_save: autoSave }
+      });
+
+      if (res.authRequired) return;
+      if (res.networkError) {
+        showToast("서버에 연결할 수 없어 텍스트 재인식에 실패했습니다.", true);
+        return;
+      }
+      if (!res.ok || !res.data || !res.data.ok) {
+        showToast((res.data && res.data.error) || "텍스트에서 카드 내역을 찾지 못했습니다.", true);
+        return;
+      }
+
+      const data = res.data;
+      const respItems = Array.isArray(data.items) ? data.items : [];
+      const uid = `u${state.ocr.nextUploadId++}`;
+      const reparseUpload = {
+        id: uid,
+        filename: "수정 텍스트 재인식",
+        thumbUrl: "",
+        status: respItems.length > 0 ? "success" : "empty",
+        autoSave,
+        engine: "텍스트 다건 파서",
+        errorMsg: "",
+        detectedCount: 0,
+        createdCount: 0,
+        duplicateCount: 0,
+        rawText: text,
+        items: respItems.map((it, idx) => ({
+          itemId: `${uid}_${idx}_${Date.now()}`,
+          filename: "수정 텍스트",
+          status: it.status || (autoSave ? "created" : "ready"),
+          selected: (it.status || "ready") === "ready",
+          parsed: it.parsed || null,
+          transaction: it.transaction || null
+        }))
+      };
+      recomputeUploadCounts(reparseUpload);
+
+      // Replace previous failed/empty uploads or append cleanly
+      state.ocr.uploads.push(reparseUpload);
+      renderOcrResults(false);
+
+      const created = Number(data.created_count || 0);
+      const detected = Number(data.detected_count ?? respItems.length);
+      if (autoSave && created > 0) {
+        showToast(`수정된 텍스트에서 ${created}건을 등록했어요!`);
+        scheduleLiveRefresh();
+      } else if (detected > 0) {
+        showToast(`수정된 텍스트에서 ${detected}건을 인식했어요!`);
+      } else {
+        showToast("수정된 텍스트에서도 카드 내역을 찾지 못했어요.", true);
+      }
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
   async function handleOcrSaveSelected() {
-    const data = state.ocr.lastResult;
-    if (!data || !Array.isArray(data.items)) return;
+    const pickedEntries = getAllOcrItems().filter(
+      ({ item }) => item.status === "ready" && item.selected && item.parsed
+    );
+    if (pickedEntries.length === 0) return;
 
-    const pickedIndices = Array.from(state.ocr.selectedIndices).sort((a, b) => a - b);
-    const operations = [];
-    const indexMap = [];
-
-    pickedIndices.forEach((idx) => {
-      const item = data.items[idx];
-      if (!item || item.status !== "ready" || !item.parsed) return;
+    const operations = pickedEntries.map(({ item }, idx) => {
       const p = item.parsed;
-      operations.push({
+      return {
         op: "create_tx",
         client_id: `ocr_${Date.now()}_${idx}`,
         payload: {
@@ -1985,11 +2280,8 @@
           tax_special_type: p.tax_special_type || "none",
           dedup_hash: p.dedup_hash || undefined
         }
-      });
-      indexMap.push(idx);
+      };
     });
-
-    if (operations.length === 0) return;
 
     const btn = $("btn-ocr-save-selected");
     btn.disabled = true;
@@ -2008,26 +2300,22 @@
 
       let newlyCreated = 0;
       res.data.results.forEach((r, i) => {
-        const origIdx = indexMap[i];
-        const target = data.items[origIdx];
-        if (!target) return;
+        const entry = pickedEntries[i];
+        if (!entry) return;
         if (r.status === "applied") {
-          target.status = "created";
-          if (r.transaction) target.transaction = r.transaction;
+          entry.item.status = "created";
+          entry.item.selected = false;
+          if (r.transaction) entry.item.transaction = r.transaction;
           newlyCreated += 1;
-          state.ocr.selectedIndices.delete(origIdx);
         } else if (r.status === "duplicate") {
-          target.status = "duplicate";
-          if (r.transaction) target.transaction = r.transaction;
-          state.ocr.selectedIndices.delete(origIdx);
+          entry.item.status = "duplicate";
+          entry.item.selected = false;
+          if (r.transaction) entry.item.transaction = r.transaction;
         }
+        recomputeUploadCounts(entry.upload);
       });
 
-      data.auto_save = true;
-      data.created_count = Number(data.created_count || 0) + newlyCreated;
-      data.duplicate_count = data.items.filter((it) => it.status === "duplicate").length;
-      renderOcrResults();
-
+      renderOcrResults(false);
       showToast(newlyCreated > 0 ? `선택한 ${newlyCreated}건을 등록했어요!` : "선택한 내역이 이미 등록되어 있습니다.");
       scheduleLiveRefresh();
     } finally {
@@ -3583,9 +3871,11 @@
         handleOcrFiles(imgs);
       }
     });
+    $("btn-ocr-clear-all").addEventListener("click", handleClearAllOcrUploads);
+    $("btn-ocr-reparse").addEventListener("click", handleOcrReparseText);
     $("btn-ocr-save-selected").addEventListener("click", handleOcrSaveSelected);
     $("btn-ocr-copy-to-sms").addEventListener("click", () => {
-      const txt = $("ocr-raw-text-content").textContent.trim();
+      const txt = $("ocr-raw-text-editor").value.trim();
       if (!txt) return;
       $("sms-text").value = txt;
       runSmsPreview();
