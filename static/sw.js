@@ -1,4 +1,4 @@
-const CACHE_NAME = "card-glance-v12";
+const CACHE_NAME = "card-glance-v13";
 const STATIC_ASSETS = [
   "/",
   "/index.html",

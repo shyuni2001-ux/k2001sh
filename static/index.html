@@ -667,11 +667,12 @@
 
       <!-- ================= TAB 4: 등록·테스트 (BULK TEXT / OCR / SINGLE SMS) ================= -->
       <section id="view-simulator" class="tab-view" aria-label="카드 내역 다건 등록 및 테스트">
-        <!-- 3-Way Sub-Tab Segmented Control -->
+        <!-- 4-Way Sub-Tab Segmented Control -->
         <div class="segmented-control sim-subtab-control" role="tablist" aria-label="등록 방식 선택">
-          <div id="sim-subtab-indicator" class="segment-indicator" aria-hidden="true"></div>
-          <button class="segment-btn sim-subtab-btn active" type="button" role="tab" aria-selected="true" data-sim-subtab="bulk">텍스트 다건 등록</button>
-          <button class="segment-btn sim-subtab-btn" type="button" role="tab" aria-selected="false" data-sim-subtab="ocr">사진(스크린샷)</button>
+          <div id="sim-subtab-indicator" class="segment-indicator sim-subtab-indicator" aria-hidden="true"></div>
+          <button class="segment-btn sim-subtab-btn active" type="button" role="tab" aria-selected="true" data-sim-subtab="bulk">텍스트 다건</button>
+          <button class="segment-btn sim-subtab-btn" type="button" role="tab" aria-selected="false" data-sim-subtab="ocr">사진 업로드</button>
+          <button class="segment-btn sim-subtab-btn eeum-tab-btn" type="button" role="tab" aria-selected="false" data-sim-subtab="eeum">인천e음</button>
           <button class="segment-btn sim-subtab-btn" type="button" role="tab" aria-selected="false" data-sim-subtab="single">단건 테스트</button>
         </div>
 
@@ -804,7 +805,121 @@
           </article>
         </div>
 
-        <!-- SUB-TAB 3: 단건 테스트 -->
+        <!-- SUB-TAB 3: 인천e음 (전용 패널) -->
+        <div id="sim-panel-eeum" class="sim-subtab-panel">
+          <!-- ① 인천e음 현황 미니 요약 카드 -->
+          <article class="card eeum-summary-card">
+            <div class="eeum-head-row">
+              <div>
+                <span class="eeum-badge">인천e음 · 체크 30% 공제</span>
+                <div id="eeum-year-label" class="eeum-year-label">2026년 인천e음 누적 사용액</div>
+              </div>
+              <button id="btn-eeum-view-tx" class="eeum-link-btn" type="button">인천e음 내역만 보기 ›</button>
+            </div>
+            <div class="eeum-kpi-row">
+              <strong id="eeum-year-total" class="eeum-total tabular">0원</strong>
+              <span id="eeum-year-count" class="eeum-count-pill tabular">0건</span>
+            </div>
+            <p class="card-subtitle" style="margin-top:4px">
+              충전금 실제 결제액(캐시백 사용분 자동 차감)만 집계되며 연말정산 체크카드 30% 공제에 자동 합산돼요.
+            </p>
+          </article>
+
+          <!-- ② 인천e음 스크린샷 바로 올리기 -->
+          <article class="card">
+            <div class="card-header" style="margin-bottom:10px">
+              <div>
+                <h2 class="card-title">📷 인천e음 이용내역 사진 올리기</h2>
+                <p class="card-subtitle">충전·적립 행은 자동 제외하고, 캐시백 사용분은 자동 차감해 등록해요</p>
+              </div>
+            </div>
+            <input id="eeum-file-input" class="sr-only" type="file" accept="image/*" multiple />
+            <label id="eeum-dropzone" class="ocr-dropzone eeum-dropzone" for="eeum-file-input">
+              <strong class="ocr-drop-title eeum-drop-title">📷 인천e음 이용내역 사진 올리기 (여러 장 가능)</strong>
+              <span class="ocr-drop-sub">인천e음 앱 이용내역 캡처 선택 시 자동 인식 &amp; 즉시 등록</span>
+            </label>
+            <div id="eeum-ocr-progress" class="ocr-progress hidden" role="status" aria-live="polite">
+              <span class="ocr-spinner" aria-hidden="true"></span>
+              <span id="eeum-ocr-progress-text">인천e음 사진 분석 중...</span>
+            </div>
+            <div id="eeum-ocr-results" class="eeum-ocr-results hidden"></div>
+          </article>
+
+          <!-- ③ 인천e음 텍스트(라이브 텍스트) 다건 붙여넣기 -->
+          <article class="card">
+            <div class="card-header" style="margin-bottom:10px">
+              <div>
+                <h2 class="card-title">📝 인천e음 텍스트(라이브 텍스트) 다건 등록</h2>
+                <p class="card-subtitle">인천e음 캡처 글자를 길게 눌러 복사한 뒤 붙여넣으면 가장 정확해요</p>
+              </div>
+            </div>
+            <div class="form-group" style="margin-bottom:10px">
+              <label for="eeum-text-input" class="form-label">인천e음 이용내역 텍스트</label>
+              <textarea id="eeum-text-input" class="form-textarea" rows="5" placeholder="송도정육점&#10;14:22 · 결제완료&#10;-25,000원&#10;캐시백 사용 2,500원"></textarea>
+            </div>
+            <div class="bulk-actions-row">
+              <button id="btn-eeum-parse" class="btn-primary eeum-btn flex-1" type="button">인천e음 다건 분석</button>
+              <button id="btn-eeum-sample" class="btn-secondary" type="button">샘플 넣기</button>
+              <button id="btn-eeum-clear" class="btn-ghost" type="button">비우기</button>
+            </div>
+
+            <div id="eeum-preview-card" class="ocr-results-card hidden">
+              <div class="ocr-results-head">
+                <div id="eeum-preview-summary" class="ocr-results-summary tabular"></div>
+              </div>
+              <div id="eeum-preview-list" class="ocr-results-list"></div>
+              <div id="eeum-save-wrap" class="ocr-preview-actions hidden">
+                <button id="btn-eeum-save" class="btn-primary eeum-btn full-width" type="button">
+                  선택한 0건 인천e음 등록
+                </button>
+              </div>
+            </div>
+          </article>
+
+          <!-- ④ 인천e음 1건 간편 입력 (캐시백 자동 차감 계산기) -->
+          <article class="card">
+            <div class="card-header" style="margin-bottom:10px">
+              <div>
+                <h2 class="card-title">⚡ 인천e음 1건 간편 입력</h2>
+                <p class="card-subtitle">총 금액과 캐시백 사용액을 넣으면 실제 충전금 결제액을 자동 계산해요</p>
+              </div>
+            </div>
+            <form id="eeum-manual-form">
+              <div class="form-group">
+                <label for="eeum-manual-merchant" class="form-label">가맹점명</label>
+                <input id="eeum-manual-merchant" class="form-input" type="text" required placeholder="예: 송도정육점, 파리바게뜨" />
+              </div>
+              <div class="form-row-2">
+                <div class="form-group">
+                  <label for="eeum-manual-total" class="form-label">총 결제금액 (원)</label>
+                  <input id="eeum-manual-total" class="form-input tabular" type="number" inputmode="numeric" min="1" required placeholder="25000" />
+                </div>
+                <div class="form-group">
+                  <label for="eeum-manual-cashback" class="form-label">캐시백 사용액 (원)</label>
+                  <input id="eeum-manual-cashback" class="form-input tabular" type="number" inputmode="numeric" min="0" value="0" placeholder="0" />
+                </div>
+              </div>
+              <div id="eeum-manual-net-preview" class="eeum-net-preview tabular">
+                실제 충전금 결제액 (30% 공제): 0원
+              </div>
+              <div class="form-row-2">
+                <div class="form-group">
+                  <label for="eeum-manual-date" class="form-label">결제 날짜</label>
+                  <input id="eeum-manual-date" class="form-input tabular" type="date" required />
+                </div>
+                <div class="form-group">
+                  <label for="eeum-manual-category" class="form-label">카테고리</label>
+                  <select id="eeum-manual-category" class="form-select"></select>
+                </div>
+              </div>
+              <button id="btn-eeum-manual-save" class="btn-primary eeum-btn full-width" type="submit">
+                인천e음 바로 등록
+              </button>
+            </form>
+          </article>
+        </div>
+
+        <!-- SUB-TAB 4: 단건 테스트 -->
         <div id="sim-panel-single" class="sim-subtab-panel">
           <article class="card sim-intro-card">
             <div class="sim-intro-head">

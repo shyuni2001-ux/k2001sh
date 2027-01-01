@@ -118,9 +118,13 @@
     },
     selectedSampleIdx: -1,
     lastParsedPreview: null,
-    simSubTab: "bulk", // bulk | ocr | single
+    simSubTab: "bulk", // bulk | ocr | eeum | single
     bulk: {
       items: []
+    },
+    eeum: {
+      items: [],
+      ocrBusy: false
     },
     ocr: {
       busy: false,
@@ -1007,14 +1011,21 @@
     const demoBadge = $("demo-badge");
     demoBadge.classList.toggle("hidden", !m.demo_mode);
 
-    // Populate filter & modal dropdowns
-    const cards = m.card_companies && m.card_companies.length ? m.card_companies : DEFAULT_CARDS;
+    // Populate filter & modal dropdowns (always ensure 인천e음 is selectable)
+    const rawCards = m.card_companies && m.card_companies.length ? m.card_companies.slice() : DEFAULT_CARDS.slice();
+    if (!rawCards.includes("인천e음")) {
+      const etcIdx = rawCards.indexOf("기타카드");
+      if (etcIdx >= 0) rawCards.splice(etcIdx, 0, "인천e음");
+      else rawCards.push("인천e음");
+    }
+    const cards = rawCards;
     const cats = m.categories && m.categories.length ? m.categories : DEFAULT_CATEGORIES;
 
     populateSelect($("tx-filter-card"), cards, "전체 카드사", state.txFilters.card);
     populateSelect($("tx-filter-category"), cats, "전체 카테고리", state.txFilters.category);
     populateSelect($("tx-field-card"), cards, null, $("tx-field-card").value);
     populateSelect($("tx-field-category"), cats, null, $("tx-field-category").value);
+    populateSelect($("eeum-manual-category"), cats, null, $("eeum-manual-category").value || cats[0]);
 
     // Setup tab fields
     const webhookUrl = m.webhook_url_local || `${window.location.origin}/api/sms`;
@@ -1736,11 +1747,12 @@
     });
   }
 
-  /* ================= 3-WAY SUB-TABS & BULK TEXT MULTI-UPLOAD ================= */
+  /* ================= 4-WAY SUB-TABS, BULK TEXT & 인천e음 ================= */
   function switchSimSubTab(subTab) {
-    const next = ["bulk", "ocr", "single"].includes(subTab) ? subTab : "bulk";
+    const order = ["bulk", "ocr", "eeum", "single"];
+    const next = order.includes(subTab) ? subTab : "bulk";
     state.simSubTab = next;
-    const idx = next === "bulk" ? 0 : next === "ocr" ? 1 : 2;
+    const idx = order.indexOf(next);
     const ind = $("sim-subtab-indicator");
     if (ind) ind.style.transform = `translateX(${idx * 100}%)`;
     document.querySelectorAll(".sim-subtab-btn").forEach((btn) => {
@@ -1751,6 +1763,419 @@
     document.querySelectorAll(".sim-subtab-panel").forEach((panel) => {
       panel.classList.toggle("active", panel.id === `sim-panel-${next}`);
     });
+    if (next === "eeum") {
+      loadEeumSummary();
+    }
+  }
+
+  /* ================= DEDICATED 인천e음 PANEL CONTROLLER ================= */
+  async function loadEeumSummary() {
+    const y = state.year;
+    $("eeum-year-label").textContent = `${y}년 인천e음 누적 사용액`;
+    const qs = new URLSearchParams({ card: "인천e음", year: String(y), limit: "5", offset: "0" });
+    const res = await apiFetch(`/api/transactions?${qs.toString()}`);
+    if (res.authRequired) return;
+    let data = res.ok ? res.data : null;
+    if (!data && res.networkError && Offline) {
+      data = Offline.listTransactions({ card: "인천e음", year: y, limit: 5, offset: 0 });
+    }
+    if (!data) return;
+    $("eeum-year-total").textContent = C.formatKRW(data.sum_amount || 0);
+    $("eeum-year-count").textContent = `${Number(data.total || 0).toLocaleString("ko-KR")}건`;
+  }
+
+  function updateEeumManualNetPreview() {
+    const total = Math.max(0, Math.round(Number($("eeum-manual-total").value) || 0));
+    const cashback = Math.max(0, Math.round(Number($("eeum-manual-cashback").value) || 0));
+    const net = Math.max(0, total - cashback);
+    const el = $("eeum-manual-net-preview");
+    if (!el) return;
+    if (cashback > 0 && total > 0) {
+      el.textContent = `실제 충전금 결제액 (30% 공제): ${C.formatKRW(net)} (캐시백 ${C.formatKRW(cashback)} 차감)`;
+    } else {
+      el.textContent = `실제 충전금 결제액 (30% 공제): ${C.formatKRW(net)}`;
+    }
+  }
+
+  async function handleEeumOcrFiles(fileList) {
+    if (state.eeum.ocrBusy) return;
+    const files = Array.from(fileList || []).filter(
+      (f) => f && ((f.type && f.type.startsWith("image/")) || typeof f.data_base64 === "string" || /\.(png|jpe?g|webp|heic|heif|gif)$/i.test(f.name || ""))
+    ).slice(0, 10);
+    if (files.length === 0) {
+      showToast("인천e음 이용내역 이미지 파일을 선택해 주세요.", true);
+      return;
+    }
+
+    state.eeum.ocrBusy = true;
+    const prog = $("eeum-ocr-progress");
+    const progTxt = $("eeum-ocr-progress-text");
+    const resBox = $("eeum-ocr-results");
+    progTxt.textContent = `인천e음 사진 ${files.length}장 분석 중...`;
+    prog.classList.remove("hidden");
+    try {
+      const encoded = [];
+      for (const f of files) {
+        encoded.push(await compressImageToBase64(f));
+      }
+      const res = await apiFetch("/api/sms/ocr", {
+        method: "POST",
+        timeoutMs: 75000,
+        skipWhenOffline: false,
+        body: {
+          images: encoded.map((img) => ({
+            filename: img.filename,
+            data_base64: img.data_base64,
+            mime_type: img.mime_type
+          })),
+          auto_save: true
+        }
+      });
+      if (res.authRequired) return;
+      if (res.networkError) {
+        showToast("사진 인식(OCR)은 서버 연결 시 사용할 수 있어요.", true);
+        return;
+      }
+      if (!res.ok || !res.data || !res.data.ok) {
+        showToast((res.data && res.data.error) || "인천e음 사진 인식에 실패했습니다.", true);
+        return;
+      }
+
+      const d = res.data;
+      const detected = Number(d.detected_count || 0);
+      const created = Number(d.created_count || 0);
+      const dup = Number(d.duplicate_count || 0);
+      resBox.classList.remove("hidden");
+      if (detected === 0) {
+        resBox.innerHTML = `인식된 인천e음 내역이 없습니다. 아래 <strong>텍스트(라이브 텍스트) 다건 등록</strong>으로 붙여넣어 보세요.`;
+        showToast("인천e음 사진에서 내역을 찾지 못했어요.", true);
+      } else {
+        const dupStr = dup > 0 ? ` (중복 ${dup}건 제외)` : "";
+        resBox.innerHTML = `<strong>총 ${detected}건 인식 · ${created}건 인천e음 자동 등록 완료${dupStr}</strong>`;
+        showToast(created > 0 ? `인천e음 ${created}건을 자동 등록했어요!` : "인식된 내역이 모두 이미 등록되어 있습니다.");
+        await loadEeumSummary();
+        scheduleLiveRefresh();
+      }
+    } finally {
+      state.eeum.ocrBusy = false;
+      prog.classList.add("hidden");
+    }
+  }
+
+  function updateEeumSaveButton() {
+    const btn = $("btn-eeum-save");
+    if (!btn) return;
+    const count = state.eeum.items.filter((it) => it.status === "ready" && it.selected).length;
+    btn.textContent = `선택한 ${count}건 인천e음 등록`;
+    btn.disabled = count === 0;
+  }
+
+  function renderEeumPreview() {
+    const card = $("eeum-preview-card");
+    const listEl = $("eeum-preview-list");
+    const sumEl = $("eeum-preview-summary");
+    const saveWrap = $("eeum-save-wrap");
+    if (!card || !listEl) return;
+
+    const items = state.eeum.items;
+    card.classList.remove("hidden");
+
+    const total = items.length;
+    const readyItems = items.filter((it) => it.status === "ready");
+    const dupItems = items.filter((it) => it.status === "duplicate");
+    const createdItems = items.filter((it) => it.status === "created");
+
+    if (total === 0) {
+      sumEl.textContent = "인식된 인천e음 내역 0건";
+      listEl.innerHTML = `<div class="ocr-empty-note">인식된 인천e음 결제 내역이 없어요.<br />(충전·적립 단독 행은 자동 제외됩니다)</div>`;
+      saveWrap.classList.add("hidden");
+      return;
+    }
+
+    if (createdItems.length > 0 && readyItems.length === 0) {
+      sumEl.textContent = `인천e음 ${total}건 처리 완료 (등록 ${createdItems.length}건 · 중복 ${dupItems.length}건)`;
+    } else {
+      sumEl.textContent = `인천e음 ${total}건 인식됨 (신규 ${readyItems.length}건 · 중복 ${dupItems.length}건)`;
+    }
+
+    listEl.innerHTML = items
+      .map((item) => {
+        const tx = item.transaction || item.parsed || {};
+        const isCancel = tx.tx_type === "cancel" || Number(tx.amount) < 0;
+        const dtShort = String(tx.tx_datetime || "").replace("T", " ").slice(5, 16);
+        const status = item.status || "ready";
+        const statusLabel =
+          status === "created" ? "등록 완료 ✓" : status === "duplicate" ? "중복 제외" : "신규 대기";
+
+        return `
+          <div class="ocr-res-row-wrap" data-eeum-id="${escapeHtml(item.eeumId)}">
+            <div class="ocr-res-top">
+              <div class="ocr-res-left">
+                ${
+                  status === "ready"
+                    ? `<input type="checkbox" class="ocr-res-check" data-eeum-check="${escapeHtml(item.eeumId)}" ${item.selected ? "checked" : ""} aria-label="${escapeHtml(tx.merchant || "거래")} 선택" />`
+                    : `<span class="card-pill-dot" style="background:#0EA5E9"></span>`
+                }
+                <div class="ocr-res-info">
+                  <div class="ocr-res-merchant-line">
+                    <span class="ocr-res-merchant">${escapeHtml(tx.merchant || "가맹점")}</span>
+                    ${isCancel ? `<span class="tx-badge cancel">취소</span>` : ""}
+                  </div>
+                  <div class="ocr-res-sub">
+                    <span>인천e음</span>
+                    <span class="tx-badge method-debit">체크</span>
+                    <span class="tabular">${escapeHtml(dtShort)}</span>
+                    ${tx.memo ? `<span>· ${escapeHtml(tx.memo)}</span>` : ""}
+                  </div>
+                </div>
+              </div>
+              <div class="ocr-res-right">
+                <div class="ocr-res-amt ${isCancel ? "cancel" : ""} tabular">${isCancel ? C.formatSignedKRW(tx.amount) : C.formatKRW(tx.amount)}</div>
+                <span class="ocr-status-pill ${escapeHtml(status)}">${escapeHtml(statusLabel)}</span>
+              </div>
+            </div>
+            <div class="ocr-res-actions">
+              <button type="button" class="ocr-mini-btn danger" data-eeum-remove="${escapeHtml(item.eeumId)}">✕ 제외</button>
+            </div>
+          </div>
+        `;
+      })
+      .join("");
+
+    listEl.querySelectorAll("[data-eeum-check]").forEach((cb) => {
+      cb.addEventListener("change", (e) => {
+        const it = state.eeum.items.find((x) => x.eeumId === cb.dataset.eeumCheck);
+        if (it) it.selected = Boolean(e.target.checked);
+        updateEeumSaveButton();
+      });
+    });
+
+    listEl.querySelectorAll("[data-eeum-remove]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.eeum.items = state.eeum.items.filter((x) => x.eeumId !== btn.dataset.eeumRemove);
+        renderEeumPreview();
+      });
+    });
+
+    const hasReady = readyItems.length > 0;
+    saveWrap.classList.toggle("hidden", !hasReady);
+    if (hasReady) updateEeumSaveButton();
+  }
+
+  async function handleEeumParse() {
+    let text = $("eeum-text-input").value.trim();
+    if (!text) {
+      showToast("인천e음 이용내역 텍스트를 먼저 붙여넣어 주세요.", true);
+      return;
+    }
+    if (!/인천e음|인천이음|이음카드|코나/i.test(text)) {
+      text = "인천e음 이용내역\n" + text;
+    }
+
+    const btn = $("btn-eeum-parse");
+    btn.disabled = true;
+    try {
+      const res = await apiFetch("/api/sms/parse-multi", {
+        method: "POST",
+        timeoutMs: 25000,
+        skipWhenOffline: false,
+        body: { text, auto_save: false }
+      });
+      if (res.authRequired) return;
+      if (res.networkError) {
+        showToast("서버에 연결할 수 없어 인천e음 분석에 실패했습니다.", true);
+        return;
+      }
+      if (!res.ok || !res.data || !res.data.ok) {
+        showToast((res.data && res.data.error) || "인천e음 텍스트 분석에 실패했습니다.", true);
+        return;
+      }
+
+      const rawItems = Array.isArray(res.data.items) ? res.data.items : [];
+      state.eeum.items = rawItems.map((it, idx) => ({
+        eeumId: `eeum_${Date.now()}_${idx}`,
+        status: it.status || "ready",
+        selected: (it.status || "ready") === "ready",
+        parsed: it.parsed
+          ? Object.assign({}, it.parsed, { card_company: "인천e음", payment_method: "debit" })
+          : null,
+        transaction: it.transaction || null
+      }));
+      renderEeumPreview();
+
+      if (state.eeum.items.length === 0) {
+        showToast("인식된 인천e음 내역이 없어요.", true);
+      } else {
+        showToast(`인천e음 ${state.eeum.items.length}건을 분석했어요! 확인 후 등록하세요.`);
+      }
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  async function handleEeumSave() {
+    const picked = state.eeum.items.filter((it) => it.status === "ready" && it.selected && it.parsed);
+    if (picked.length === 0) return;
+
+    const operations = picked.map((it, idx) => {
+      const p = it.parsed;
+      return {
+        op: "create_tx",
+        client_id: `eeum_${Date.now()}_${idx}`,
+        payload: {
+          card_company: "인천e음",
+          card_last4: p.card_last4 || null,
+          amount: p.amount,
+          raw_amount: p.raw_amount,
+          currency: p.currency || "KRW",
+          merchant: p.merchant,
+          category: p.category,
+          tx_type: p.tx_type,
+          installment_months: 0,
+          tx_datetime: p.tx_datetime,
+          memo: p.memo || "인천e음",
+          raw_sms: p.raw_sms || "",
+          sender: p.sender || "",
+          payment_method: "debit",
+          tax_special_type: p.tax_special_type || "none",
+          dedup_hash: p.dedup_hash || undefined
+        }
+      };
+    });
+
+    const btn = $("btn-eeum-save");
+    btn.disabled = true;
+    try {
+      const res = await apiFetch("/api/sync/batch", {
+        method: "POST",
+        skipWhenOffline: false,
+        timeoutMs: 20000,
+        body: { operations }
+      });
+      if (res.authRequired) return;
+      if (!res.ok || !res.data || !Array.isArray(res.data.results)) {
+        showToast((res.data && res.data.error) || "인천e음 일괄 등록에 실패했습니다.", true);
+        return;
+      }
+
+      let newlyCreated = 0;
+      res.data.results.forEach((r, i) => {
+        const target = picked[i];
+        if (!target) return;
+        if (r.status === "applied") {
+          target.status = "created";
+          target.selected = false;
+          if (r.transaction) target.transaction = r.transaction;
+          newlyCreated += 1;
+        } else if (r.status === "duplicate") {
+          target.status = "duplicate";
+          target.selected = false;
+          if (r.transaction) target.transaction = r.transaction;
+        }
+      });
+
+      renderEeumPreview();
+      showToast(
+        newlyCreated > 0
+          ? `인천e음 ${newlyCreated}건을 체크 30% 공제 내역으로 등록했어요!`
+          : "선택한 내역이 모두 이미 등록된 중복 건이에요."
+      );
+      await loadEeumSummary();
+      scheduleLiveRefresh();
+    } finally {
+      updateEeumSaveButton();
+    }
+  }
+
+  function handleEeumSample() {
+    $("eeum-text-input").value = [
+      "인천e음 이용내역",
+      "2026.12.28",
+      "송도정육점",
+      "14:22 · 결제완료",
+      "-25,000원",
+      "캐시백 사용 2,500원",
+      "",
+      "계좌 자동충전",
+      "10:00 · 충전완료",
+      "+200,000원",
+      "",
+      "파리바게뜨 송도점",
+      "09:15 · 결제완료",
+      "-12,000원",
+      "캐시백 적립 1,200원"
+    ].join("\n");
+    handleEeumParse();
+  }
+
+  function handleEeumClear() {
+    $("eeum-text-input").value = "";
+    state.eeum.items = [];
+    $("eeum-preview-card").classList.add("hidden");
+  }
+
+  async function handleEeumManualSubmit(evt) {
+    evt.preventDefault();
+    const merchant = $("eeum-manual-merchant").value.trim();
+    const total = Math.max(0, Math.round(Number($("eeum-manual-total").value) || 0));
+    const cashback = Math.max(0, Math.round(Number($("eeum-manual-cashback").value) || 0));
+    const net = total - cashback;
+    if (!merchant || total <= 0) {
+      showToast("가맹점명과 총 결제금액을 입력해 주세요.", true);
+      return;
+    }
+    if (net <= 0) {
+      showToast("캐시백 사용액이 총 결제금액보다 작아야 해요.", true);
+      return;
+    }
+
+    const dateVal = $("eeum-manual-date").value || `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())}`;
+    const timePart = `${pad2(new Date().getHours())}:${pad2(new Date().getMinutes())}:00`;
+    const memo =
+      cashback > 0
+        ? `인천e음 · 캐시백 ${cashback.toLocaleString("ko-KR")}원 차감 (총 ${total.toLocaleString("ko-KR")}원)`
+        : "인천e음";
+
+    const payload = {
+      merchant,
+      amount: net,
+      card_company: "인천e음",
+      category: $("eeum-manual-category").value || "식비",
+      payment_method: "debit",
+      tx_type: "approval",
+      installment_months: 0,
+      tx_datetime: `${dateVal}T${timePart}`,
+      memo
+    };
+
+    const btn = $("btn-eeum-manual-save");
+    btn.disabled = true;
+    try {
+      const res = await apiFetch("/api/transactions", { method: "POST", body: payload });
+      if (res.authRequired) return;
+      if (res.ok) {
+        $("eeum-manual-merchant").value = "";
+        $("eeum-manual-total").value = "";
+        $("eeum-manual-cashback").value = "0";
+        updateEeumManualNetPreview();
+        showToast(`인천e음 · ${merchant} ${C.formatKRW(net)} 등록했어요!`);
+        await loadEeumSummary();
+        scheduleLiveRefresh();
+      } else if (res.networkError && Offline) {
+        Offline.addTransaction(payload);
+        $("eeum-manual-merchant").value = "";
+        $("eeum-manual-total").value = "";
+        $("eeum-manual-cashback").value = "0";
+        updateEeumManualNetPreview();
+        showToast("인천e음 오프라인 저장됨 · 연결 시 자동 동기화돼요");
+        await loadEeumSummary();
+        scheduleLiveRefresh();
+      } else {
+        showToast((res.data && res.data.error) || "인천e음 등록에 실패했습니다.", true);
+      }
+    } finally {
+      btn.disabled = false;
+    }
   }
 
   function updateBulkSaveButton() {
@@ -4221,7 +4646,7 @@
     $("btn-pin-lock-now").addEventListener("click", handlePinLockNow);
     $("pin-settings-form").addEventListener("submit", handlePinSettingsSubmit);
 
-    // 3-Way Simulator Sub-Tabs & Bulk Text Upload controls
+    // 4-Way Simulator Sub-Tabs, Bulk Text & 인천e음 controls
     document.querySelectorAll(".sim-subtab-btn").forEach((btn) => {
       btn.addEventListener("click", () => switchSimSubTab(btn.dataset.simSubtab));
     });
@@ -4230,6 +4655,35 @@
     $("btn-bulk-clear").addEventListener("click", handleBulkClear);
     $("btn-bulk-save").addEventListener("click", handleBulkSave);
     $("btn-ocr-send-to-bulk").addEventListener("click", handleOcrSendToBulk);
+
+    // Dedicated 인천e음 tab controls
+    $("eeum-manual-date").value = `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())}`;
+    populateSelect($("eeum-manual-category"), DEFAULT_CATEGORIES, null, DEFAULT_CATEGORIES[0]);
+    updateEeumManualNetPreview();
+    $("btn-eeum-view-tx").addEventListener("click", () => {
+      state.txFilters.scopePeriod = false;
+      state.txFilters.card = "인천e음";
+      state.txFilters.category = "";
+      state.txFilters.paymentMethod = "";
+      state.txFilters.q = "";
+      $("tx-filter-card").value = "인천e음";
+      $("tx-filter-category").value = "";
+      $("tx-filter-method").value = "";
+      $("tx-search").value = "";
+      $("tx-search-clear").classList.add("hidden");
+      switchTab("transactions");
+    });
+    $("eeum-file-input").addEventListener("change", (e) => {
+      if (e.target.files && e.target.files.length > 0) handleEeumOcrFiles(e.target.files);
+      e.target.value = "";
+    });
+    $("btn-eeum-parse").addEventListener("click", handleEeumParse);
+    $("btn-eeum-sample").addEventListener("click", handleEeumSample);
+    $("btn-eeum-clear").addEventListener("click", handleEeumClear);
+    $("btn-eeum-save").addEventListener("click", handleEeumSave);
+    $("eeum-manual-total").addEventListener("input", updateEeumManualNetPreview);
+    $("eeum-manual-cashback").addEventListener("input", updateEeumManualNetPreview);
+    $("eeum-manual-form").addEventListener("submit", handleEeumManualSubmit);
 
     // Screenshot OCR multi-upload controls
     $("ocr-file-input").addEventListener("change", (e) => {
