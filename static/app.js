@@ -124,12 +124,14 @@
     },
     eeum: {
       items: [],
-      ocrBusy: false
+      ocrBusy: false,
+      lastOcrResult: null
     },
     ocr: {
       busy: false,
       uploads: [],
       engine: "OCR",
+      warning: "",
       nextUploadId: 1
     },
     isOffline: false,
@@ -1797,6 +1799,122 @@
     }
   }
 
+  function renderEeumOcrResults() {
+    const d = state.eeum.lastOcrResult;
+    const resBox = $("eeum-ocr-results");
+    if (!resBox || !d) return;
+
+    resBox.classList.remove("hidden");
+    const items = Array.isArray(d.items) ? d.items : [];
+    const detected = items.length;
+    const created = items.filter((it) => it.status === "created").length;
+    const dup = items.filter((it) => it.status === "duplicate").length;
+    const engineLabel = getFriendlyOcrEngineName(d.engine);
+
+    const warnHtml = d.warning
+      ? `<div class="ocr-ai-hint" style="margin:8px 0">⚠️ ${escapeHtml(d.warning)}</div>`
+      : "";
+
+    const headerHtml = `
+      <div class="ocr-results-head" style="margin-bottom:8px">
+        <div class="ocr-results-summary tabular">${
+          detected === 0
+            ? "인식된 인천e음 내역 0건"
+            : `총 ${detected}건 인식 · ${created}건 인천e음 자동 등록 완료${dup > 0 ? ` (중복 ${dup}건 제외)` : ""}`
+        }</div>
+        <span class="ocr-engine-badge">${escapeHtml(engineLabel)}</span>
+      </div>
+    `;
+
+    let bodyHtml = "";
+    if (items.length === 0) {
+      bodyHtml = `
+        <div class="ocr-empty-note">
+          인식된 인천e음 내역이 없습니다.<br />
+          아래 <strong>텍스트(라이브 텍스트) 다건 등록</strong> 칸을 확인해 수정 후 다시 분석해 보세요.
+        </div>
+      `;
+    } else {
+      bodyHtml = `<div class="ocr-results-list">${items
+        .map((item, idx) => {
+          const tx = item.transaction || item.parsed || {};
+          const isCancel = tx.tx_type === "cancel" || Number(tx.amount) < 0;
+          const dtShort = String(tx.tx_datetime || "").replace("T", " ").slice(5, 16);
+          const status = item.status || "created";
+          const statusLabel =
+            status === "created" ? "자동 등록됨 ✓" : status === "duplicate" ? "중복 제외" : "등록 대기";
+          const canEdit = Boolean(item.transaction && item.transaction.id);
+
+          return `
+            <div class="ocr-res-row-wrap">
+              <div class="ocr-res-top">
+                <div class="ocr-res-left">
+                  <span class="card-pill-dot" style="background:#0EA5E9"></span>
+                  <div class="ocr-res-info">
+                    <div class="ocr-res-merchant-line">
+                      <span class="ocr-res-merchant">${escapeHtml(tx.merchant || "가맹점")}</span>
+                      ${isCancel ? `<span class="tx-badge cancel">취소</span>` : ""}
+                    </div>
+                    <div class="ocr-res-sub">
+                      <span>${escapeHtml(tx.card_company || "인천e음")}</span>
+                      <span class="tx-badge method-debit">체크</span>
+                      <span class="tabular">${escapeHtml(dtShort)}</span>
+                      ${tx.memo ? `<span>· ${escapeHtml(tx.memo)}</span>` : ""}
+                    </div>
+                  </div>
+                </div>
+                <div class="ocr-res-right">
+                  <div class="ocr-res-amt ${isCancel ? "cancel" : ""} tabular">${isCancel ? C.formatSignedKRW(tx.amount) : C.formatKRW(tx.amount)}</div>
+                  <span class="ocr-status-pill ${escapeHtml(status)}">${escapeHtml(statusLabel)}</span>
+                </div>
+              </div>
+              <div class="ocr-res-actions">
+                ${canEdit ? `<button type="button" class="ocr-mini-btn" data-eeum-ocr-edit="${idx}">수정</button>` : ""}
+                <button type="button" class="ocr-mini-btn danger" data-eeum-ocr-del="${idx}">삭제</button>
+              </div>
+            </div>
+          `;
+        })
+        .join("")}</div>`;
+    }
+
+    resBox.innerHTML = headerHtml + warnHtml + bodyHtml;
+
+    resBox.querySelectorAll("[data-eeum-ocr-edit]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const it = items[Number(btn.dataset.eeumOcrEdit)];
+        if (it && it.transaction && it.transaction.id) openTxModal(it.transaction);
+      });
+    });
+
+    resBox.querySelectorAll("[data-eeum-ocr-del]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const idx = Number(btn.dataset.eeumOcrDel);
+        const it = items[idx];
+        if (!it) return;
+        if (it.status === "created" && it.transaction && it.transaction.id) {
+          const delRes = await apiFetch(`/api/transactions/${encodeURIComponent(it.transaction.id)}`, {
+            method: "DELETE"
+          });
+          if (delRes.authRequired) return;
+          if (!delRes.ok) {
+            showToast((delRes.data && delRes.data.error) || "내역 삭제에 실패했습니다.", true);
+            return;
+          }
+          d.items.splice(idx, 1);
+          renderEeumOcrResults();
+          showToast("인천e음 내역을 삭제했어요.");
+          await loadEeumSummary();
+          scheduleLiveRefresh();
+        } else {
+          d.items.splice(idx, 1);
+          renderEeumOcrResults();
+          showToast("항목을 목록에서 제거했어요.");
+        }
+      });
+    });
+  }
+
   async function handleEeumOcrFiles(fileList) {
     if (state.eeum.ocrBusy) return;
     const files = Array.from(fileList || []).filter(
@@ -1810,7 +1928,6 @@
     state.eeum.ocrBusy = true;
     const prog = $("eeum-ocr-progress");
     const progTxt = $("eeum-ocr-progress-text");
-    const resBox = $("eeum-ocr-results");
     progTxt.textContent = `인천e음 사진 ${files.length}장 분석 중...`;
     prog.classList.remove("hidden");
     try {
@@ -1828,7 +1945,8 @@
             data_base64: img.data_base64,
             mime_type: img.mime_type
           })),
-          auto_save: true
+          auto_save: true,
+          source_hint: "incheon_eeum"
         }
       });
       if (res.authRequired) return;
@@ -1837,21 +1955,38 @@
         return;
       }
       if (!res.ok || !res.data || !res.data.ok) {
-        showToast((res.data && res.data.error) || "인천e음 사진 인식에 실패했습니다.", true);
+        const errMsg = (res.data && res.data.error) || "인천e음 사진 인식에 실패했습니다.";
+        state.eeum.lastOcrResult = {
+          engine: (res.data && res.data.engine) || "OCR",
+          warning: (res.data && res.data.warning) || errMsg,
+          items: []
+        };
+        renderEeumOcrResults();
+        showToast(errMsg, true);
         return;
       }
 
       const d = res.data;
-      const detected = Number(d.detected_count || 0);
+      state.eeum.lastOcrResult = {
+        engine: d.engine || "OCR",
+        warning: d.warning || "",
+        raw_texts: Array.isArray(d.raw_texts) ? d.raw_texts : [],
+        items: Array.isArray(d.items) ? d.items.slice() : []
+      };
+      renderEeumOcrResults();
+
+      const detected = Number(d.detected_count ?? state.eeum.lastOcrResult.items.length);
       const created = Number(d.created_count || 0);
-      const dup = Number(d.duplicate_count || 0);
-      resBox.classList.remove("hidden");
       if (detected === 0) {
-        resBox.innerHTML = `인식된 인천e음 내역이 없습니다. 아래 <strong>텍스트(라이브 텍스트) 다건 등록</strong>으로 붙여넣어 보세요.`;
+        const combinedRaw = (d.raw_texts || [])
+          .map((rt) => String((rt && rt.text) || "").trim())
+          .filter(Boolean)
+          .join("\n\n");
+        if (combinedRaw) {
+          $("eeum-text-input").value = combinedRaw;
+        }
         showToast("인천e음 사진에서 내역을 찾지 못했어요.", true);
       } else {
-        const dupStr = dup > 0 ? ` (중복 ${dup}건 제외)` : "";
-        resBox.innerHTML = `<strong>총 ${detected}건 인식 · ${created}건 인천e음 자동 등록 완료${dupStr}</strong>`;
         showToast(created > 0 ? `인천e음 ${created}건을 자동 등록했어요!` : "인식된 내역이 모두 이미 등록되어 있습니다.");
         await loadEeumSummary();
         scheduleLiveRefresh();
@@ -2439,8 +2574,9 @@
   /* ================= SCREENSHOT OCR MULTI-TRANSACTION UPLOAD ================= */
   function getFriendlyOcrEngineName(engine) {
     const e = String(engine || "").toLowerCase();
+    if (e.includes("vision") && e.includes("gemini")) return "Gemini Vision ✨";
+    if (e.includes("gemini")) return "Gemini Vision ✨";
     if (e.includes("vision") || e.includes("macos") || e.includes("apple")) return "Apple Vision";
-    if (e.includes("gemini")) return "Gemini Vision";
     if (e.includes("tesseract")) return "Tesseract OCR";
     return engine || "OCR";
   }
@@ -2663,16 +2799,23 @@
     }
 
     const listEl = $("ocr-results-list");
+    const warnBannerHtml = state.ocr.warning
+      ? `<div class="ocr-ai-hint" style="margin:0 0 8px">⚠️ ${escapeHtml(state.ocr.warning)}</div>`
+      : "";
     if (flat.length === 0) {
-      listEl.innerHTML = `
+      listEl.innerHTML =
+        warnBannerHtml +
+        `
         <div class="ocr-empty-note">
           사진에서 카드 승인 내역을 찾지 못했어요.<br />
           위의 <strong>삭제 ✕</strong> 버튼으로 실패한 스크린샷을 지우거나, 아래 원본 텍스트를 살짝 고쳐 <strong>다건 다시 인식</strong>을 눌러보세요.
         </div>
       `;
     } else {
-      listEl.innerHTML = flat
-        .map(({ item }) => {
+      listEl.innerHTML =
+        warnBannerHtml +
+        flat
+          .map(({ item }) => {
           const tx = item.transaction || item.parsed || {};
           const brand = getCardBrand(tx.card_company);
           const pm = PAYMENT_METHOD_META[tx.payment_method] || PAYMENT_METHOD_META.credit;
@@ -2824,6 +2967,7 @@
 
   function handleClearAllOcrUploads() {
     state.ocr.uploads = [];
+    state.ocr.warning = "";
     renderOcrResults(false);
     showToast("업로드 목록을 비웠어요 (이미 등록된 내역은 유지돼요).");
   }
@@ -2910,6 +3054,7 @@
       }
       if (!res.ok || !res.data || !res.data.ok) {
         const errMsg = (res.data && res.data.error) || "인식 실패";
+        state.ocr.warning = (res.data && res.data.warning) || "";
         batchUploads.forEach((u) => {
           u.status = "error";
           u.errorMsg = errMsg;
@@ -2921,6 +3066,7 @@
 
       const data = res.data;
       state.ocr.engine = data.engine || state.ocr.engine;
+      state.ocr.warning = data.warning || "";
       const rawTexts = Array.isArray(data.raw_texts) ? data.raw_texts : [];
       const respItems = Array.isArray(data.items) ? data.items : [];
 

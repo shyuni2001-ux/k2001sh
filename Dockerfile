@@ -5,18 +5,13 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     APP_ENV=cloud \
     HOST=0.0.0.0 \
     PORT=8080 \
-    DB_PATH=/var/data/ledger.db
+    DB_PATH=/var/data/ledger.db \
+    OMP_THREAD_LIMIT=1
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
       tesseract-ocr \
       tesseract-ocr-kor \
       tesseract-ocr-eng \
-      curl \
-      ca-certificates \
-    && (curl -fsSL --max-time 60 https://github.com/tesseract-ocr/tessdata_best/raw/main/kor.traineddata -o /tmp/kor.traineddata \
-        && [ -s /tmp/kor.traineddata ] \
-        && mv /tmp/kor.traineddata /usr/share/tesseract-ocr/5/tessdata/kor.traineddata \
-        || rm -f /tmp/kor.traineddata || true) \
     && rm -rf /var/lib/apt/lists/* \
     && pip install --no-cache-dir pillow "psycopg[binary]"
 

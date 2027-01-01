@@ -199,20 +199,19 @@ def build_multipart_body(
 
 
 class TestDockerfileOCRDependencies(unittest.TestCase):
-    """Verify Render Docker image installs Tesseract Korean/English OCR, tessdata_best & Pillow."""
+    """Verify Render Docker image installs fast Tesseract Korean/English OCR, OMP_THREAD_LIMIT=1 & Pillow."""
 
     def test_dockerfile_contains_tesseract_and_pillow(self) -> None:
         df_text = (REPO_ROOT / "Dockerfile").read_text(encoding="utf-8")
         for pkg in (
+            "OMP_THREAD_LIMIT=1",
             "tesseract-ocr",
             "tesseract-ocr-kor",
             "tesseract-ocr-eng",
             "pillow",
-            "tessdata_best",
-            "kor.traineddata",
-            "|| true",
         ):
             self.assertIn(pkg, df_text, f"Dockerfile missing {pkg}")
+        self.assertNotIn("tessdata_best", df_text, "Heavy tessdata_best should not be downloaded on Render Free")
 
 
 class TestTesseractTSVAndTilingHelpers(unittest.TestCase):
@@ -863,6 +862,122 @@ class TestRealPNGMultiTransactionOCRUpload(unittest.TestCase):
         self.assertEqual(cafe_tx["payment_method"], "debit")
         self.assertEqual(cafe_tx["amount"], 13500)
         self.assertEqual(cafe_tx["memo"], "인천e음 · 캐시백 1,500원 차감 (총 15,000원)")
+
+    def test_source_hint_incheon_eeum_and_gemini_warning_sanitization(self) -> None:
+        secret_key = "AIzaSy-SUPER-SECRET-DO-NOT-LEAK-999"
+        self.request_json("PATCH", "/api/settings", json_body={"gemini_api_key": secret_key})
+
+        # 1) source_hint="incheon_eeum" forces card_company="인천e음" & payment_method="debit"
+        #    even when Gemini JSON omits "인천e음", and sends thinkingBudget=0 for gemini-2.5-*!
+        captured_req_bodies: list[dict[str, Any]] = []
+        omitted_issuer_payload = {
+            "candidates": [
+                {
+                    "content": {
+                        "parts": [
+                            {
+                                "text": json.dumps(
+                                    {
+                                        "raw_text": "송도베이커리 8,000원",
+                                        "transactions": [
+                                            {
+                                                "card_company": "기타카드",
+                                                "payment_method": "credit",
+                                                "merchant": "송도베이커리",
+                                                "amount": 8000,
+                                                "tx_type": "approval",
+                                                "installment_months": 0,
+                                                "tx_datetime": "2026-12-30T11:00:00",
+                                                "category": "식비",
+                                            }
+                                        ],
+                                    },
+                                    ensure_ascii=False,
+                                )
+                            }
+                        ]
+                    }
+                }
+            ]
+        }
+
+        class _FakeResp:
+            def read(self) -> bytes:
+                return json.dumps(omitted_issuer_payload, ensure_ascii=False).encode("utf-8")
+
+            def __enter__(self) -> "_FakeResp":
+                return self
+
+            def __exit__(self, *args: Any) -> None:
+                pass
+
+        def fake_urlopen_ok(req: urllib.request.Request, timeout: float = 20.0) -> _FakeResp:
+            captured_req_bodies.append(json.loads((req.data or b"{}").decode("utf-8")))
+            return _FakeResp()
+
+        b64 = "data:image/png;base64," + base64.b64encode(self.png_bytes or b"\x89PNG\r\n\x1a\nfake").decode("ascii")
+        with mock.patch("backend.ocr_service.urllib.request.urlopen", side_effect=fake_urlopen_ok):
+            st, _, res = self.request_json(
+                "POST",
+                "/api/sms/ocr",
+                json_body={
+                    "auto_save": False,
+                    "source_hint": "incheon_eeum",
+                    "data_base64": b64,
+                    "filename": "hint.png",
+                },
+            )
+        self.assertEqual(st, 200)
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["detected_count"], 1)
+        parsed0 = res["items"][0]["parsed"]
+        self.assertEqual(parsed0["card_company"], "인천e음")
+        self.assertEqual(parsed0["payment_method"], "debit")
+        self.assertTrue(captured_req_bodies)
+        self.assertEqual(
+            captured_req_bodies[0].get("generationConfig", {}).get("thinkingConfig", {}).get("thinkingBudget"),
+            0,
+        )
+
+        # 2) Gemini HTTP 403 error surfaces cleanly as `warning` WITHOUT leaking secret API key!
+        import io as _io
+
+        def fake_urlopen_403(req: urllib.request.Request, timeout: float = 20.0) -> Any:
+            err_json = json.dumps(
+                {"error": {"code": 403, "message": f"API key not valid for {secret_key}"}}
+            ).encode("utf-8")
+            raise urllib.error.HTTPError(
+                url=req.full_url,
+                code=403,
+                msg="Forbidden",
+                hdrs={},  # type: ignore[arg-type]
+                fp=_io.BytesIO(err_json),
+            )
+
+        with mock.patch("backend.ocr_service.urllib.request.urlopen", side_effect=fake_urlopen_403):
+            with mock.patch(
+                "backend.ocr_service._extract_via_macos_vision",
+                return_value="송도정육점\n14:22 · 결제완료\n-15,000원",
+            ):
+                st2, _, res2 = self.request_json(
+                    "POST",
+                    "/api/sms/ocr",
+                    json_body={
+                        "auto_save": False,
+                        "source_hint": "incheon_eeum",
+                        "data_base64": b64,
+                        "filename": "fallback.png",
+                    },
+                )
+        self.assertEqual(st2, 200)
+        self.assertTrue(res2["ok"])
+        self.assertTrue(res2.get("warning"), f"Expected sanitized Gemini warning, got: {res2}")
+        self.assertNotIn(secret_key, str(res2.get("warning")))
+        self.assertIn("403", str(res2.get("warning")))
+        # Fallback text also forced 인천e음 + debit via source_hint!
+        self.assertGreaterEqual(res2["detected_count"], 1)
+        self.assertEqual(res2["items"][0]["parsed"]["card_company"], "인천e음")
+        self.assertEqual(res2["items"][0]["parsed"]["payment_method"], "debit")
 
 
 if __name__ == "__main__":

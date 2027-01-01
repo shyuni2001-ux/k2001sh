@@ -1189,7 +1189,7 @@ class LedgerRequestHandler(BaseHTTPRequestHandler):
     def _extract_ocr_request(
         self,
         params: dict[str, list[str]],
-    ) -> tuple[list[tuple[str, bytes, str]], bool, str | None]:
+    ) -> tuple[list[tuple[str, bytes, str]], bool, str | None, str]:
         """Parse JSON base64 or multipart/form-data OCR upload (up to 20 MB, max 10 images)."""
         max_ocr_bytes = 20 * 1024 * 1024
         content_type_full = self.headers.get("Content-Type") or ""
@@ -1200,6 +1200,7 @@ class LedgerRequestHandler(BaseHTTPRequestHandler):
         if auto_save_q is not None:
             auto_save = auto_save_q.lower() not in ("false", "0", "no")
         received_at = _parse_optional_str(params, "received_at")
+        source_hint = (_parse_optional_str(params, "source_hint") or "").strip().lower()
 
         images: list[tuple[str, bytes, str]] = []
 
@@ -1234,6 +1235,10 @@ class LedgerRequestHandler(BaseHTTPRequestHandler):
                     val = payload.decode("utf-8", errors="replace").strip()
                     if val:
                         received_at = val
+                elif name == "source_hint":
+                    val = payload.decode("utf-8", errors="replace").strip().lower()
+                    if val:
+                        source_hint = val
         else:
             body = self._read_json_body(max_bytes=max_ocr_bytes)
             if "auto_save" in body and body["auto_save"] is not None:
@@ -1244,6 +1249,8 @@ class LedgerRequestHandler(BaseHTTPRequestHandler):
                     auto_save = bool(val)
             if body.get("received_at"):
                 received_at = str(body["received_at"]).strip()
+            if body.get("source_hint"):
+                source_hint = str(body["source_hint"]).strip().lower()
 
             raw_list = body.get("images")
             if isinstance(raw_list, list):
@@ -1269,16 +1276,17 @@ class LedgerRequestHandler(BaseHTTPRequestHandler):
         if len(images) > 10:
             raise ValueError("한 번에 최대 10장의 이미지만 업로드할 수 있습니다.")
 
-        return images, auto_save, received_at
+        return images, auto_save, received_at, source_hint
 
     def _handle_sms_ocr(self, params: dict[str, list[str]]) -> None:
-        images, auto_save, received_at = self._extract_ocr_request(params)
+        images, auto_save, received_at, source_hint = self._extract_ocr_request(params)
         data_dir = self.server.db.db_path.parent
         gemini_key = self.server.db.get_gemini_api_key()
 
         raw_texts: list[dict[str, Any]] = []
         result_items: list[dict[str, Any]] = []
         ocr_errors: list[str] = []
+        ocr_warnings: list[str] = []
         engine_used = "none"
         created_count = 0
         duplicate_count = 0
@@ -1293,7 +1301,10 @@ class LedgerRequestHandler(BaseHTTPRequestHandler):
                 received_at=received_at,
                 data_dir=data_dir,
                 gemini_api_key=gemini_key,
+                source_hint=source_hint,
             )
+            if ocr_res.get("warning"):
+                ocr_warnings.append(str(ocr_res["warning"]))
             if not ocr_res.get("ok"):
                 err_text = str(ocr_res.get("error") or "OCR 처리 실패")
                 ocr_errors.append(f"{filename}: {err_text}")
@@ -1381,6 +1392,8 @@ class LedgerRequestHandler(BaseHTTPRequestHandler):
                             }
                         )
 
+        combined_warning = " / ".join(dict.fromkeys(ocr_warnings)) if ocr_warnings else None
+
         if ocr_errors and len(ocr_errors) == len(images):
             self._send_json(
                 HTTPStatus.UNPROCESSABLE_ENTITY,
@@ -1395,6 +1408,7 @@ class LedgerRequestHandler(BaseHTTPRequestHandler):
                     "raw_texts": raw_texts,
                     "items": [],
                     "error": "; ".join(ocr_errors),
+                    "warning": combined_warning,
                 },
             )
             return
@@ -1418,6 +1432,7 @@ class LedgerRequestHandler(BaseHTTPRequestHandler):
             "duplicate_count": duplicate_count,
             "raw_texts": raw_texts,
             "items": result_items,
+            "warning": combined_warning,
         }
         if ocr_errors:
             payload["warnings"] = ocr_errors
