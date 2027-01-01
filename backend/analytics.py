@@ -35,6 +35,23 @@ def _parse_ymd(tx_datetime: str) -> tuple[int, int, int] | None:
         return None
 
 
+def _build_eeum_summary(rows: list[dict[str, Any]], period_total: int) -> dict[str, Any]:
+    """Compute 인천e음 spending breakdown alongside other cards for a period."""
+    eeum_total = sum(int(r["amount"]) for r in rows if (r.get("card_company") or "") == "인천e음")
+    eeum_count = sum(
+        1
+        for r in rows
+        if (r.get("card_company") or "") == "인천e음" and r.get("tx_type") != "cancel"
+    )
+    pct = round((eeum_total / period_total) * 100.0, 1) if period_total > 0 else 0.0
+    return {
+        "total": eeum_total,
+        "count": eeum_count,
+        "pct": pct,
+        "other_cards_total": period_total - eeum_total,
+    }
+
+
 def _build_breakdowns(
     rows: list[dict[str, Any]],
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
@@ -239,6 +256,7 @@ def compute_analytics_summary(
     ]
 
     m_by_card, m_by_category, m_top_merchants = _build_breakdowns(cur_m_rows)
+    m_eeum_summary = _build_eeum_summary(cur_m_rows, m_total)
 
     monthly_data = {
         "total": m_total,
@@ -260,6 +278,7 @@ def compute_analytics_summary(
         "by_card": m_by_card,
         "by_category": m_by_category,
         "top_merchants": m_top_merchants,
+        "eeum_summary": m_eeum_summary,
     }
 
     # ------------------------------------------------------------------
@@ -307,6 +326,7 @@ def compute_analytics_summary(
     ]
 
     q_by_card, q_by_category, q_top_merchants = _build_breakdowns(cur_q_rows)
+    q_eeum_summary = _build_eeum_summary(cur_q_rows, q_total)
 
     quarterly_data = {
         "quarter": sel_quarter,
@@ -324,6 +344,7 @@ def compute_analytics_summary(
         "by_card": q_by_card,
         "by_category": q_by_category,
         "top_merchants": q_top_merchants,
+        "eeum_summary": q_eeum_summary,
     }
 
     # ------------------------------------------------------------------
@@ -361,6 +382,7 @@ def compute_analytics_summary(
     ]
 
     y_by_card, y_by_category, y_top_merchants = _build_breakdowns(cur_y_rows)
+    y_eeum_summary = _build_eeum_summary(cur_y_rows, y_total)
 
     yearly_data = {
         "year": sel_year,
@@ -375,6 +397,7 @@ def compute_analytics_summary(
         "by_card": y_by_card,
         "by_category": y_by_category,
         "top_merchants": y_top_merchants,
+        "eeum_summary": y_eeum_summary,
     }
 
     return {

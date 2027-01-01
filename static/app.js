@@ -124,8 +124,12 @@
     },
     eeum: {
       items: [],
+      uploads: [],
+      kindFilter: "usage", // all | usage | cash
+      engine: "OCR",
+      warning: "",
       ocrBusy: false,
-      lastOcrResult: null
+      nextUploadId: 1
     },
     ocr: {
       busy: false,
@@ -1218,6 +1222,50 @@
       `;
       budgetWrap.classList.add("hidden");
     }
+
+    renderHeroEeumStrip(d);
+  }
+
+  function renderHeroEeumStrip(d) {
+    const strip = $("hero-eeum-strip");
+    if (!strip) return;
+    const total = Number((d && d.total) || 0);
+    let es = d && d.eeum_summary;
+    if (!es) {
+      const eeumRow = ((d && d.by_card) || []).find((c) => c.card_company === "인천e음");
+      const eTot = eeumRow ? Number(eeumRow.total || 0) : 0;
+      const eCnt = eeumRow ? Number(eeumRow.count || 0) : 0;
+      es = {
+        total: eTot,
+        count: eCnt,
+        pct: total > 0 ? Number(((eTot / total) * 100).toFixed(1)) : 0,
+        other_cards_total: total - eTot
+      };
+    }
+
+    if (Number(es.total || 0) !== 0 || Number(es.count || 0) > 0) {
+      strip.innerHTML = `
+        <span>일반 카드 ${C.formatKRW(es.other_cards_total)} · <strong>🔵 인천e음 ${C.formatKRW(es.total)} (${Number(es.pct || 0).toFixed(1)}%)</strong></span>
+        <button type="button" class="hero-eeum-action" data-hero-eeum-go="tx">내역 보기 ›</button>
+      `;
+    } else {
+      strip.innerHTML = `
+        <span><strong>🔵 인천e음 0원</strong> · 카드·인천e음 합산으로 함께 관리해요</span>
+        <button type="button" class="hero-eeum-action" data-hero-eeum-go="eeum">등록하기 ›</button>
+      `;
+    }
+
+    const btn = strip.querySelector("[data-hero-eeum-go]");
+    if (btn) {
+      btn.addEventListener("click", () => {
+        if (btn.dataset.heroEeumGo === "tx") {
+          jumpToTransactions({ card: "인천e음" });
+        } else {
+          switchTab("simulator");
+          switchSimSubTab("eeum");
+        }
+      });
+    }
   }
 
   function renderCharts(mode, d) {
@@ -1373,12 +1421,14 @@
       .map((item) => {
         const brand = getCardBrand(item.card_company);
         const barW = Math.min(100, Math.max(3, (Math.max(0, Number(item.total) || 0) / maxTotal) * 100));
+        const isEeum = item.card_company === "인천e음";
         return `
           <div class="card-row" data-filter-card="${escapeHtml(item.card_company)}">
             <div class="card-row-top">
               <div class="card-row-left">
                 <span class="card-pill-dot" style="background:${brand.color}"></span>
                 <span class="card-name">${escapeHtml(item.card_company)}</span>
+                ${isEeum ? `<span class="eeum-card-tag">e음 · 체크 30%</span>` : ""}
                 <span class="card-meta-count tabular">${Number(item.count || 0)}건</span>
               </div>
               <div class="card-row-right">
@@ -1799,120 +1849,63 @@
     }
   }
 
-  function renderEeumOcrResults() {
-    const d = state.eeum.lastOcrResult;
-    const resBox = $("eeum-ocr-results");
-    if (!resBox || !d) return;
+  function renderEeumUploads() {
+    const wrap = $("eeum-uploads-wrap");
+    const countEl = $("eeum-uploads-count");
+    const listEl = $("eeum-thumbs");
+    if (!wrap || !listEl) return;
 
-    resBox.classList.remove("hidden");
-    const items = Array.isArray(d.items) ? d.items : [];
-    const detected = items.length;
-    const created = items.filter((it) => it.status === "created").length;
-    const dup = items.filter((it) => it.status === "duplicate").length;
-    const engineLabel = getFriendlyOcrEngineName(d.engine);
-
-    const warnHtml = d.warning
-      ? `<div class="ocr-ai-hint" style="margin:8px 0">⚠️ ${escapeHtml(d.warning)}</div>`
-      : "";
-
-    const headerHtml = `
-      <div class="ocr-results-head" style="margin-bottom:8px">
-        <div class="ocr-results-summary tabular">${
-          detected === 0
-            ? "인식된 인천e음 내역 0건"
-            : `총 ${detected}건 인식 · ${created}건 인천e음 자동 등록 완료${dup > 0 ? ` (중복 ${dup}건 제외)` : ""}`
-        }</div>
-        <span class="ocr-engine-badge">${escapeHtml(engineLabel)}</span>
-      </div>
-    `;
-
-    let bodyHtml = "";
-    if (items.length === 0) {
-      bodyHtml = `
-        <div class="ocr-empty-note">
-          인식된 인천e음 내역이 없습니다.<br />
-          아래 <strong>텍스트(라이브 텍스트) 다건 등록</strong> 칸을 확인해 수정 후 다시 분석해 보세요.
-        </div>
-      `;
-    } else {
-      bodyHtml = `<div class="ocr-results-list">${items
-        .map((item, idx) => {
-          const tx = item.transaction || item.parsed || {};
-          const isCancel = tx.tx_type === "cancel" || Number(tx.amount) < 0;
-          const dtShort = String(tx.tx_datetime || "").replace("T", " ").slice(5, 16);
-          const status = item.status || "created";
-          const statusLabel =
-            status === "created" ? "자동 등록됨 ✓" : status === "duplicate" ? "중복 제외" : "등록 대기";
-          const canEdit = Boolean(item.transaction && item.transaction.id);
-
-          return `
-            <div class="ocr-res-row-wrap">
-              <div class="ocr-res-top">
-                <div class="ocr-res-left">
-                  <span class="card-pill-dot" style="background:#0EA5E9"></span>
-                  <div class="ocr-res-info">
-                    <div class="ocr-res-merchant-line">
-                      <span class="ocr-res-merchant">${escapeHtml(tx.merchant || "가맹점")}</span>
-                      ${isCancel ? `<span class="tx-badge cancel">취소</span>` : ""}
-                    </div>
-                    <div class="ocr-res-sub">
-                      <span>${escapeHtml(tx.card_company || "인천e음")}</span>
-                      <span class="tx-badge method-debit">체크</span>
-                      <span class="tabular">${escapeHtml(dtShort)}</span>
-                      ${tx.memo ? `<span>· ${escapeHtml(tx.memo)}</span>` : ""}
-                    </div>
-                  </div>
-                </div>
-                <div class="ocr-res-right">
-                  <div class="ocr-res-amt ${isCancel ? "cancel" : ""} tabular">${isCancel ? C.formatSignedKRW(tx.amount) : C.formatKRW(tx.amount)}</div>
-                  <span class="ocr-status-pill ${escapeHtml(status)}">${escapeHtml(statusLabel)}</span>
-                </div>
-              </div>
-              <div class="ocr-res-actions">
-                ${canEdit ? `<button type="button" class="ocr-mini-btn" data-eeum-ocr-edit="${idx}">수정</button>` : ""}
-                <button type="button" class="ocr-mini-btn danger" data-eeum-ocr-del="${idx}">삭제</button>
-              </div>
-            </div>
-          `;
-        })
-        .join("")}</div>`;
+    const uploads = state.eeum.uploads;
+    if (!uploads || uploads.length === 0) {
+      wrap.classList.add("hidden");
+      listEl.innerHTML = "";
+      return;
     }
 
-    resBox.innerHTML = headerHtml + warnHtml + bodyHtml;
+    wrap.classList.remove("hidden");
+    countEl.textContent = `업로드한 사진 ${uploads.length}장`;
 
-    resBox.querySelectorAll("[data-eeum-ocr-edit]").forEach((btn) => {
+    listEl.innerHTML = uploads
+      .map((u) => {
+        let badgeText = "분석 중...";
+        if (u.status === "success") badgeText = `이용 ${u.usageCount} · 캐시 ${u.cashCount}`;
+        else if (u.status === "empty") badgeText = "인식 실패 (0건)";
+        else if (u.status === "error") badgeText = u.errorMsg ? `오류: ${u.errorMsg}` : "인식 실패 (오류)";
+
+        return `
+          <div class="ocr-upload-card ${escapeHtml(u.status)}" data-eeum-upload-id="${escapeHtml(u.id)}">
+            <div class="ocr-upload-thumb">
+              <img src="${escapeHtml(u.thumbUrl)}" alt="${escapeHtml(u.filename)}" />
+            </div>
+            <div class="ocr-upload-meta">
+              <div class="ocr-upload-name" title="${escapeHtml(u.filename)}">${escapeHtml(u.filename)}</div>
+              <span class="ocr-upload-badge ${escapeHtml(u.status)} tabular">${escapeHtml(badgeText)}</span>
+            </div>
+            <button type="button" class="ocr-upload-del-btn" data-eeum-del-upload="${escapeHtml(u.id)}" aria-label="${escapeHtml(u.filename)} 삭제">삭제 ✕</button>
+          </div>
+        `;
+      })
+      .join("");
+
+    listEl.querySelectorAll("[data-eeum-del-upload]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        const it = items[Number(btn.dataset.eeumOcrEdit)];
-        if (it && it.transaction && it.transaction.id) openTxModal(it.transaction);
+        const uid = btn.dataset.eeumDelUpload;
+        state.eeum.uploads = state.eeum.uploads.filter((u) => u.id !== uid);
+        state.eeum.items = state.eeum.items.filter((it) => it.uploadId !== uid);
+        renderEeumUploads();
+        renderEeumPreview();
+        showToast("인천e음 사진을 삭제했어요.");
       });
     });
+  }
 
-    resBox.querySelectorAll("[data-eeum-ocr-del]").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        const idx = Number(btn.dataset.eeumOcrDel);
-        const it = items[idx];
-        if (!it) return;
-        if (it.status === "created" && it.transaction && it.transaction.id) {
-          const delRes = await apiFetch(`/api/transactions/${encodeURIComponent(it.transaction.id)}`, {
-            method: "DELETE"
-          });
-          if (delRes.authRequired) return;
-          if (!delRes.ok) {
-            showToast((delRes.data && delRes.data.error) || "내역 삭제에 실패했습니다.", true);
-            return;
-          }
-          d.items.splice(idx, 1);
-          renderEeumOcrResults();
-          showToast("인천e음 내역을 삭제했어요.");
-          await loadEeumSummary();
-          scheduleLiveRefresh();
-        } else {
-          d.items.splice(idx, 1);
-          renderEeumOcrResults();
-          showToast("항목을 목록에서 제거했어요.");
-        }
-      });
-    });
+  function handleClearEeumUploads() {
+    state.eeum.uploads = [];
+    state.eeum.items = state.eeum.items.filter((it) => !it.uploadId);
+    state.eeum.warning = "";
+    renderEeumUploads();
+    renderEeumPreview();
+    showToast("인천e음 사진 목록을 비웠어요.");
   }
 
   async function handleEeumOcrFiles(fileList) {
@@ -1930,11 +1923,27 @@
     const progTxt = $("eeum-ocr-progress-text");
     progTxt.textContent = `인천e음 사진 ${files.length}장 분석 중...`;
     prog.classList.remove("hidden");
+
+    const batchUploads = [];
     try {
       const encoded = [];
       for (const f of files) {
-        encoded.push(await compressImageToBase64(f));
+        const enc = await compressImageToBase64(f);
+        encoded.push(enc);
+        const rec = {
+          id: `eu${state.eeum.nextUploadId++}`,
+          filename: enc.filename,
+          thumbUrl: enc.thumbUrl,
+          status: "processing",
+          errorMsg: "",
+          usageCount: 0,
+          cashCount: 0
+        };
+        batchUploads.push(rec);
+        state.eeum.uploads.push(rec);
       }
+      renderEeumUploads();
+
       const res = await apiFetch("/api/sms/ocr", {
         method: "POST",
         timeoutMs: 75000,
@@ -1945,39 +1954,81 @@
             data_base64: img.data_base64,
             mime_type: img.mime_type
           })),
-          auto_save: true,
-          source_hint: "incheon_eeum"
+          auto_save: false,
+          source_hint: "incheon_eeum",
+          include_eeum_cash: true
         }
       });
-      if (res.authRequired) return;
+      if (res.authRequired) {
+        batchUploads.forEach((u) => {
+          u.status = "error";
+          u.errorMsg = "잠금 해제 필요";
+        });
+        renderEeumUploads();
+        return;
+      }
       if (res.networkError) {
+        batchUploads.forEach((u) => {
+          u.status = "error";
+          u.errorMsg = "서버 연결 필요";
+        });
+        renderEeumUploads();
         showToast("사진 인식(OCR)은 서버 연결 시 사용할 수 있어요.", true);
         return;
       }
       if (!res.ok || !res.data || !res.data.ok) {
         const errMsg = (res.data && res.data.error) || "인천e음 사진 인식에 실패했습니다.";
-        state.eeum.lastOcrResult = {
-          engine: (res.data && res.data.engine) || "OCR",
-          warning: (res.data && res.data.warning) || errMsg,
-          items: []
-        };
-        renderEeumOcrResults();
+        state.eeum.warning = (res.data && res.data.warning) || errMsg;
+        batchUploads.forEach((u) => {
+          u.status = "error";
+          u.errorMsg = errMsg;
+        });
+        renderEeumUploads();
+        renderEeumPreview();
         showToast(errMsg, true);
         return;
       }
 
       const d = res.data;
-      state.eeum.lastOcrResult = {
-        engine: d.engine || "OCR",
-        warning: d.warning || "",
-        raw_texts: Array.isArray(d.raw_texts) ? d.raw_texts : [],
-        items: Array.isArray(d.items) ? d.items.slice() : []
-      };
-      renderEeumOcrResults();
+      state.eeum.engine = d.engine || "OCR";
+      state.eeum.warning = d.warning || "";
+      const respItems = Array.isArray(d.items) ? d.items : [];
 
-      const detected = Number(d.detected_count ?? state.eeum.lastOcrResult.items.length);
-      const created = Number(d.created_count || 0);
-      if (detected === 0) {
+      respItems.forEach((it, idx) => {
+        const targetUpload = batchUploads.find((u) => u.filename === it.filename) || batchUploads[0];
+        const parsed = it.parsed
+          ? Object.assign({}, it.parsed, { card_company: "인천e음", payment_method: "debit" })
+          : null;
+        const kind = it.eeum_kind || (parsed && parsed.eeum_kind) || "usage";
+        const status = it.status || "ready";
+        if (targetUpload) {
+          if (kind === "cash") targetUpload.cashCount += 1;
+          else targetUpload.usageCount += 1;
+        }
+        state.eeum.items.push({
+          eeumId: `eeum_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 5)}`,
+          uploadId: targetUpload ? targetUpload.id : null,
+          eeum_kind: kind,
+          status,
+          selected: kind === "usage" && status === "ready",
+          parsed,
+          transaction: it.transaction || null
+        });
+      });
+
+      batchUploads.forEach((u) => {
+        u.status = u.usageCount + u.cashCount > 0 ? "success" : "empty";
+      });
+
+      const batchUsage = batchUploads.reduce((s, u) => s + u.usageCount, 0);
+      const batchCash = batchUploads.reduce((s, u) => s + u.cashCount, 0);
+      if (batchUsage === 0 && batchCash > 0) {
+        state.eeum.kindFilter = "cash";
+      } else {
+        state.eeum.kindFilter = "usage";
+      }
+
+      if (batchUsage === 0) {
         const combinedRaw = (d.raw_texts || [])
           .map((rt) => String((rt && rt.text) || "").trim())
           .filter(Boolean)
@@ -1985,11 +2036,15 @@
         if (combinedRaw) {
           $("eeum-text-input").value = combinedRaw;
         }
-        showToast("인천e음 사진에서 내역을 찾지 못했어요.", true);
+      }
+
+      renderEeumUploads();
+      renderEeumPreview();
+
+      if (batchUsage + batchCash === 0) {
+        showToast("인천e음 사진에서 내역을 찾지 못했어요. 아래 텍스트를 확인해 주세요.", true);
       } else {
-        showToast(created > 0 ? `인천e음 ${created}건을 자동 등록했어요!` : "인식된 내역이 모두 이미 등록되어 있습니다.");
-        await loadEeumSummary();
-        scheduleLiveRefresh();
+        showToast(`이용내역 ${batchUsage}건 · 캐시 ${batchCash}건 분석 완료! 확인 후 등록하세요.`);
       }
     } finally {
       state.eeum.ocrBusy = false;
@@ -1997,12 +2052,26 @@
     }
   }
 
+  function getFilteredEeumItems() {
+    const f = state.eeum.kindFilter || "usage";
+    if (f === "all") return state.eeum.items;
+    return state.eeum.items.filter((it) => (it.eeum_kind || "usage") === f);
+  }
+
   function updateEeumSaveButton() {
     const btn = $("btn-eeum-save");
     if (!btn) return;
     const count = state.eeum.items.filter((it) => it.status === "ready" && it.selected).length;
-    btn.textContent = `선택한 ${count}건 인천e음 등록`;
+    btn.textContent = `선택한 ${count}건 인천e음 등록하기`;
     btn.disabled = count === 0;
+
+    const toggleBtn = $("btn-eeum-toggle-all");
+    if (toggleBtn) {
+      const visibleReady = getFilteredEeumItems().filter((it) => it.status === "ready");
+      const allChecked = visibleReady.length > 0 && visibleReady.every((it) => it.selected);
+      toggleBtn.textContent = allChecked ? "현재 탭 전체 해제" : "현재 탭 전체 선택";
+      toggleBtn.classList.toggle("hidden", visibleReady.length === 0);
+    }
   }
 
   function renderEeumPreview() {
@@ -2010,91 +2079,153 @@
     const listEl = $("eeum-preview-list");
     const sumEl = $("eeum-preview-summary");
     const saveWrap = $("eeum-save-wrap");
+    const warnEl = $("eeum-ocr-warning");
     if (!card || !listEl) return;
 
-    const items = state.eeum.items;
-    card.classList.remove("hidden");
-
-    const total = items.length;
-    const readyItems = items.filter((it) => it.status === "ready");
-    const dupItems = items.filter((it) => it.status === "duplicate");
-    const createdItems = items.filter((it) => it.status === "created");
-
-    if (total === 0) {
-      sumEl.textContent = "인식된 인천e음 내역 0건";
-      listEl.innerHTML = `<div class="ocr-empty-note">인식된 인천e음 결제 내역이 없어요.<br />(충전·적립 단독 행은 자동 제외됩니다)</div>`;
-      saveWrap.classList.add("hidden");
+    const allItems = state.eeum.items;
+    if (allItems.length === 0 && state.eeum.uploads.length === 0 && !state.eeum.warning) {
+      card.classList.add("hidden");
       return;
     }
 
-    if (createdItems.length > 0 && readyItems.length === 0) {
-      sumEl.textContent = `인천e음 ${total}건 처리 완료 (등록 ${createdItems.length}건 · 중복 ${dupItems.length}건)`;
-    } else {
-      sumEl.textContent = `인천e음 ${total}건 인식됨 (신규 ${readyItems.length}건 · 중복 ${dupItems.length}건)`;
+    card.classList.remove("hidden");
+    $("eeum-engine-badge").textContent = getFriendlyOcrEngineName(state.eeum.engine);
+
+    if (warnEl) {
+      if (state.eeum.warning) {
+        warnEl.textContent = `⚠️ ${state.eeum.warning}`;
+        warnEl.classList.remove("hidden");
+      } else {
+        warnEl.textContent = "";
+        warnEl.classList.add("hidden");
+      }
     }
 
-    listEl.innerHTML = items
-      .map((item) => {
-        const tx = item.transaction || item.parsed || {};
-        const isCancel = tx.tx_type === "cancel" || Number(tx.amount) < 0;
-        const dtShort = String(tx.tx_datetime || "").replace("T", " ").slice(5, 16);
-        const status = item.status || "ready";
-        const statusLabel =
-          status === "created" ? "등록 완료 ✓" : status === "duplicate" ? "중복 제외" : "신규 대기";
+    const usageCount = allItems.filter((it) => (it.eeum_kind || "usage") === "usage").length;
+    const cashCount = allItems.filter((it) => it.eeum_kind === "cash").length;
+    const readyCount = allItems.filter((it) => it.status === "ready").length;
+    const createdCount = allItems.filter((it) => it.status === "created").length;
+    const dupCount = allItems.filter((it) => it.status === "duplicate").length;
 
-        return `
-          <div class="ocr-res-row-wrap" data-eeum-id="${escapeHtml(item.eeumId)}">
-            <div class="ocr-res-top">
-              <div class="ocr-res-left">
-                ${
-                  status === "ready"
-                    ? `<input type="checkbox" class="ocr-res-check" data-eeum-check="${escapeHtml(item.eeumId)}" ${item.selected ? "checked" : ""} aria-label="${escapeHtml(tx.merchant || "거래")} 선택" />`
-                    : `<span class="card-pill-dot" style="background:#0EA5E9"></span>`
-                }
-                <div class="ocr-res-info">
-                  <div class="ocr-res-merchant-line">
-                    <span class="ocr-res-merchant">${escapeHtml(tx.merchant || "가맹점")}</span>
-                    ${isCancel ? `<span class="tx-badge cancel">취소</span>` : ""}
-                  </div>
-                  <div class="ocr-res-sub">
-                    <span>인천e음</span>
-                    <span class="tx-badge method-debit">체크</span>
-                    <span class="tabular">${escapeHtml(dtShort)}</span>
-                    ${tx.memo ? `<span>· ${escapeHtml(tx.memo)}</span>` : ""}
+    // Update filter tab counts & active state
+    document.querySelectorAll("#eeum-kind-tabs .eeum-kind-btn").forEach((btn) => {
+      const k = btn.dataset.eeumKind;
+      btn.classList.toggle("active", k === state.eeum.kindFilter);
+      if (k === "all") btn.textContent = `전체 (${allItems.length})`;
+      else if (k === "usage") btn.textContent = `이용내역 (${usageCount})`;
+      else if (k === "cash") btn.textContent = `캐시·충전 (${cashCount})`;
+    });
+
+    const hintEl = $("eeum-kind-hint");
+    if (hintEl) {
+      if (state.eeum.kindFilter === "cash") {
+        hintEl.textContent = "충전·캐시백 지급은 지출 중복 방지를 위해 기본 해제돼요";
+      } else if (state.eeum.kindFilter === "all") {
+        hintEl.textContent = `이용내역 ${usageCount}건(선택) · 캐시·충전 ${cashCount}건(미선택)`;
+      } else {
+        hintEl.textContent = "실제 결제한 이용내역만 기본 선택되어 있어요";
+      }
+    }
+
+    if (allItems.length === 0) {
+      sumEl.textContent = "인식된 인천e음 내역 0건";
+    } else if (createdCount > 0 && readyCount === 0) {
+      sumEl.textContent = `인천e음 ${allItems.length}건 처리 완료 (등록 ${createdCount}건 · 중복 ${dupCount}건)`;
+    } else {
+      sumEl.textContent = `총 ${allItems.length}건 인식 (이용 ${usageCount} · 캐시 ${cashCount})`;
+    }
+
+    const visibleItems = getFilteredEeumItems();
+    if (visibleItems.length === 0) {
+      listEl.innerHTML = `<div class="ocr-empty-note">${
+        state.eeum.kindFilter === "cash"
+          ? "캐시·충전 항목이 없습니다."
+          : state.eeum.kindFilter === "usage"
+            ? "인식된 이용내역이 없습니다. 위 텍스트 입력 칸에서 내용을 확인·수정해 보세요."
+            : "인식된 인천e음 내역이 없습니다."
+      }</div>`;
+    } else {
+      listEl.innerHTML = visibleItems
+        .map((item) => {
+          const tx = item.transaction || item.parsed || {};
+          const isCancel = tx.tx_type === "cancel" || Number(tx.amount) < 0;
+          const isCash = item.eeum_kind === "cash";
+          const dtShort = String(tx.tx_datetime || "").replace("T", " ").slice(5, 16);
+          const status = item.status || "ready";
+          const statusLabel =
+            status === "created"
+              ? "등록 완료 ✓"
+              : status === "duplicate"
+                ? "중복 제외"
+                : isCash
+                  ? "지출 제외 권장"
+                  : "신규 대기";
+
+          return `
+            <div class="ocr-res-row-wrap" data-eeum-id="${escapeHtml(item.eeumId)}">
+              <div class="ocr-res-top">
+                <div class="ocr-res-left">
+                  ${
+                    status === "ready"
+                      ? `<input type="checkbox" class="ocr-res-check" data-eeum-check="${escapeHtml(item.eeumId)}" ${item.selected ? "checked" : ""} aria-label="${escapeHtml(tx.merchant || "거래")} 선택" />`
+                      : `<span class="card-pill-dot" style="background:${isCash ? "#F59F00" : "#0EA5E9"}"></span>`
+                  }
+                  <div class="ocr-res-info">
+                    <div class="ocr-res-merchant-line">
+                      <span class="tx-badge ${isCash ? "kind-cash" : "kind-usage"}">${isCash ? "캐시·충전" : "이용내역"}</span>
+                      <span class="ocr-res-merchant">${escapeHtml(tx.merchant || "가맹점")}</span>
+                      ${isCancel ? `<span class="tx-badge cancel">취소</span>` : ""}
+                    </div>
+                    <div class="ocr-res-sub">
+                      <span class="tx-badge method-debit">체크 30%</span>
+                      ${tx.category ? `<span class="tx-badge cat">${escapeHtml(tx.category)}</span>` : ""}
+                      <span class="tabular">${escapeHtml(dtShort)}</span>
+                      ${tx.memo ? `<span>· ${escapeHtml(tx.memo)}</span>` : ""}
+                    </div>
                   </div>
                 </div>
+                <div class="ocr-res-right">
+                  <div class="ocr-res-amt ${isCancel ? "cancel" : ""} tabular">${isCancel ? C.formatSignedKRW(tx.amount) : C.formatKRW(tx.amount)}</div>
+                  <span class="ocr-status-pill ${escapeHtml(status)}">${escapeHtml(statusLabel)}</span>
+                </div>
               </div>
-              <div class="ocr-res-right">
-                <div class="ocr-res-amt ${isCancel ? "cancel" : ""} tabular">${isCancel ? C.formatSignedKRW(tx.amount) : C.formatKRW(tx.amount)}</div>
-                <span class="ocr-status-pill ${escapeHtml(status)}">${escapeHtml(statusLabel)}</span>
+              <div class="ocr-res-actions">
+                <button type="button" class="ocr-mini-btn danger" data-eeum-remove="${escapeHtml(item.eeumId)}">✕ 제외</button>
               </div>
             </div>
-            <div class="ocr-res-actions">
-              <button type="button" class="ocr-mini-btn danger" data-eeum-remove="${escapeHtml(item.eeumId)}">✕ 제외</button>
-            </div>
-          </div>
-        `;
-      })
-      .join("");
+          `;
+        })
+        .join("");
 
-    listEl.querySelectorAll("[data-eeum-check]").forEach((cb) => {
-      cb.addEventListener("change", (e) => {
-        const it = state.eeum.items.find((x) => x.eeumId === cb.dataset.eeumCheck);
-        if (it) it.selected = Boolean(e.target.checked);
-        updateEeumSaveButton();
+      listEl.querySelectorAll("[data-eeum-check]").forEach((cb) => {
+        cb.addEventListener("change", (e) => {
+          const it = state.eeum.items.find((x) => x.eeumId === cb.dataset.eeumCheck);
+          if (it) it.selected = Boolean(e.target.checked);
+          updateEeumSaveButton();
+        });
       });
-    });
 
-    listEl.querySelectorAll("[data-eeum-remove]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        state.eeum.items = state.eeum.items.filter((x) => x.eeumId !== btn.dataset.eeumRemove);
-        renderEeumPreview();
+      listEl.querySelectorAll("[data-eeum-remove]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          state.eeum.items = state.eeum.items.filter((x) => x.eeumId !== btn.dataset.eeumRemove);
+          renderEeumPreview();
+        });
       });
-    });
+    }
 
-    const hasReady = readyItems.length > 0;
+    const hasReady = readyCount > 0;
     saveWrap.classList.toggle("hidden", !hasReady);
     if (hasReady) updateEeumSaveButton();
+  }
+
+  function handleEeumToggleAllVisible() {
+    const visibleReady = getFilteredEeumItems().filter((it) => it.status === "ready");
+    if (visibleReady.length === 0) return;
+    const allChecked = visibleReady.every((it) => it.selected);
+    visibleReady.forEach((it) => {
+      it.selected = !allChecked;
+    });
+    renderEeumPreview();
   }
 
   async function handleEeumParse() {
@@ -2114,7 +2245,7 @@
         method: "POST",
         timeoutMs: 25000,
         skipWhenOffline: false,
-        body: { text, auto_save: false }
+        body: { text, auto_save: false, source_hint: "incheon_eeum", include_eeum_cash: true }
       });
       if (res.authRequired) return;
       if (res.networkError) {
@@ -2127,21 +2258,33 @@
       }
 
       const rawItems = Array.isArray(res.data.items) ? res.data.items : [];
-      state.eeum.items = rawItems.map((it, idx) => ({
-        eeumId: `eeum_${Date.now()}_${idx}`,
-        status: it.status || "ready",
-        selected: (it.status || "ready") === "ready",
-        parsed: it.parsed
+      state.eeum.engine = "텍스트 파서";
+      state.eeum.warning = "";
+      state.eeum.items = rawItems.map((it, idx) => {
+        const parsed = it.parsed
           ? Object.assign({}, it.parsed, { card_company: "인천e음", payment_method: "debit" })
-          : null,
-        transaction: it.transaction || null
-      }));
+          : null;
+        const kind = it.eeum_kind || (parsed && parsed.eeum_kind) || "usage";
+        const status = it.status || "ready";
+        return {
+          eeumId: `eeum_${Date.now()}_${idx}`,
+          uploadId: null,
+          eeum_kind: kind,
+          status,
+          selected: kind === "usage" && status === "ready",
+          parsed,
+          transaction: it.transaction || null
+        };
+      });
+      state.eeum.kindFilter = "usage";
       renderEeumPreview();
 
       if (state.eeum.items.length === 0) {
         showToast("인식된 인천e음 내역이 없어요.", true);
       } else {
-        showToast(`인천e음 ${state.eeum.items.length}건을 분석했어요! 확인 후 등록하세요.`);
+        const uCnt = state.eeum.items.filter((it) => it.eeum_kind !== "cash").length;
+        const cCnt = state.eeum.items.filter((it) => it.eeum_kind === "cash").length;
+        showToast(`이용내역 ${uCnt}건 · 캐시 ${cCnt}건 분석 완료! 확인 후 등록하세요.`);
       }
     } finally {
       btn.disabled = false;
@@ -4823,6 +4966,14 @@
       if (e.target.files && e.target.files.length > 0) handleEeumOcrFiles(e.target.files);
       e.target.value = "";
     });
+    $("btn-eeum-clear-uploads").addEventListener("click", handleClearEeumUploads);
+    document.querySelectorAll("#eeum-kind-tabs .eeum-kind-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.eeum.kindFilter = btn.dataset.eeumKind || "usage";
+        renderEeumPreview();
+      });
+    });
+    $("btn-eeum-toggle-all").addEventListener("click", handleEeumToggleAllVisible);
     $("btn-eeum-parse").addEventListener("click", handleEeumParse);
     $("btn-eeum-sample").addEventListener("click", handleEeumSample);
     $("btn-eeum-clear").addEventListener("click", handleEeumClear);

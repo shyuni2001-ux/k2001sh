@@ -979,6 +979,166 @@ class TestRealPNGMultiTransactionOCRUpload(unittest.TestCase):
         self.assertEqual(res2["items"][0]["parsed"]["card_company"], "인천e음")
         self.assertEqual(res2["items"][0]["parsed"]["payment_method"], "debit")
 
+    def test_incheon_eeum_usage_cash_preview_and_autosave_guard(self) -> None:
+        # Start from clean DB
+        _, _, before = self.request_json("GET", "/api/transactions")
+        self.assertEqual(before["total"], 0)
+
+        # 1) POST /api/sms/parse-multi preview (auto_save=False, include_eeum_cash=True)
+        mixed_eeum_text = """인천e음 이용내역
+2026.12.28
+송도정육점
+14:22 · 결제완료
+-25,000원
+캐시백 사용 2,500원
+
+계좌 자동충전
+10:00 · 충전완료
++200,000원
+
+캐시백 지급
+09:30 · 캐시백 지급
++5,000원
+
+파리바게뜨 송도점
+09:15 · 결제완료
+-12,000원"""
+
+        st, _, pm = self.request_json(
+            "POST",
+            "/api/sms/parse-multi",
+            json_body={
+                "text": mixed_eeum_text,
+                "source_hint": "incheon_eeum",
+                "auto_save": False,
+                "include_eeum_cash": True,
+            },
+        )
+        self.assertEqual(st, 200)
+        self.assertTrue(pm["ok"])
+        self.assertEqual(pm["usage_count"], 2, f"Expected 2 usage items, got: {pm}")
+        self.assertEqual(pm["cash_count"], 2, f"Expected 2 cash items, got: {pm}")
+        self.assertEqual(pm["created_count"], 0)
+
+        usage_items = [it for it in pm["items"] if it.get("eeum_kind") == "usage"]
+        cash_items = [it for it in pm["items"] if it.get("eeum_kind") == "cash"]
+        self.assertEqual(len(usage_items), 2)
+        self.assertEqual(len(cash_items), 2)
+        self.assertEqual({it["parsed"]["merchant"] for it in usage_items}, {"송도정육점", "파리바게뜨 송도점"})
+        self.assertTrue(all(it["parsed"]["card_company"] == "인천e음" and it["parsed"]["payment_method"] == "debit" for it in pm["items"]))
+        self.assertTrue(any("충전" in it["parsed"]["merchant"] for it in cash_items))
+        self.assertTrue(any("캐시백" in it["parsed"]["merchant"] for it in cash_items))
+
+        # Preview MUST NOT write anything to DB!
+        _, _, after_pm = self.request_json("GET", "/api/transactions")
+        self.assertEqual(after_pm["total"], 0)
+
+        # 2) POST /api/sms/ocr preview (auto_save=False, include_eeum_cash=True) with mocked Gemini JSON
+        self.request_json("PATCH", "/api/settings", json_body={"gemini_api_key": "AIzaSy-eeum-kind-test"})
+        gem_payload = {
+            "candidates": [
+                {
+                    "content": {
+                        "parts": [
+                            {
+                                "text": json.dumps(
+                                    {
+                                        "raw_text": "송도정육점 -22,500원 / 계좌 자동충전 +200,000원",
+                                        "transactions": [
+                                            {
+                                                "card_company": "인천e음",
+                                                "payment_method": "debit",
+                                                "eeum_kind": "usage",
+                                                "merchant": "송도정육점",
+                                                "amount": 22500,
+                                                "tx_type": "approval",
+                                                "installment_months": 0,
+                                                "tx_datetime": "2026-12-28T14:22:00",
+                                                "category": "식비",
+                                                "memo": "캐시백 2,500원 사용",
+                                            },
+                                            {
+                                                "card_company": "인천e음",
+                                                "payment_method": "debit",
+                                                "eeum_kind": "cash",
+                                                "merchant": "계좌 자동충전",
+                                                "amount": 200000,
+                                                "tx_type": "approval",
+                                                "installment_months": 0,
+                                                "tx_datetime": "2026-12-28T10:00:00",
+                                                "category": "기타",
+                                                "memo": "인천e음 캐시·충전",
+                                            },
+                                        ],
+                                    },
+                                    ensure_ascii=False,
+                                )
+                            }
+                        ]
+                    }
+                }
+            ]
+        }
+
+        class _FakeGemResp:
+            def read(self) -> bytes:
+                return json.dumps(gem_payload, ensure_ascii=False).encode("utf-8")
+
+            def __enter__(self) -> "_FakeGemResp":
+                return self
+
+            def __exit__(self, *args: Any) -> None:
+                pass
+
+        b64 = "data:image/png;base64," + base64.b64encode(self.png_bytes or b"\x89PNG\r\n\x1a\nfake").decode("ascii")
+        with mock.patch("backend.ocr_service.urllib.request.urlopen", return_value=_FakeGemResp()):
+            st2, _, ocr_prev = self.request_json(
+                "POST",
+                "/api/sms/ocr",
+                json_body={
+                    "source_hint": "incheon_eeum",
+                    "auto_save": False,
+                    "include_eeum_cash": True,
+                    "data_base64": b64,
+                    "filename": "eeum_mixed.png",
+                },
+            )
+        self.assertEqual(st2, 200)
+        self.assertTrue(ocr_prev["ok"])
+        self.assertEqual(ocr_prev["usage_count"], 1)
+        self.assertEqual(ocr_prev["cash_count"], 1)
+        self.assertEqual(ocr_prev["created_count"], 0)
+        self.assertEqual({it["eeum_kind"] for it in ocr_prev["items"]}, {"usage", "cash"})
+
+        # Preview OCR MUST NOT write to DB!
+        _, _, after_ocr_prev = self.request_json("GET", "/api/transactions")
+        self.assertEqual(after_ocr_prev["total"], 0)
+
+        # 3) Safety guard: POST /api/sms/ocr with auto_save=True MUST NEVER auto-insert eeum_kind="cash"!
+        with mock.patch("backend.ocr_service.urllib.request.urlopen", return_value=_FakeGemResp()):
+            st3, _, ocr_auto = self.request_json(
+                "POST",
+                "/api/sms/ocr",
+                json_body={
+                    "source_hint": "incheon_eeum",
+                    "auto_save": True,
+                    "include_eeum_cash": True,
+                    "data_base64": b64,
+                    "filename": "eeum_mixed_auto.png",
+                },
+            )
+        self.assertEqual(st3, 200)
+        self.assertTrue(ocr_auto["ok"])
+        self.assertEqual(ocr_auto["created_count"], 1)
+        cash_auto = [it for it in ocr_auto["items"] if it.get("eeum_kind") == "cash"]
+        self.assertEqual(len(cash_auto), 1)
+        self.assertEqual(cash_auto[0]["status"], "skipped_cash")
+
+        _, _, db_after_auto = self.request_json("GET", "/api/transactions")
+        self.assertEqual(db_after_auto["total"], 1)
+        self.assertEqual(db_after_auto["items"][0]["merchant"], "송도정육점")
+        self.assertNotIn("계좌 자동충전", {t["merchant"] for t in db_after_auto["items"]})
+
 
 if __name__ == "__main__":
     unittest.main()

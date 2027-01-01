@@ -113,6 +113,7 @@
           <div id="hero-amount" class="hero-amount tabular">0원</div>
           <div id="hero-deltas" class="delta-row"></div>
           <div id="hero-metrics" class="metrics-grid"></div>
+          <div id="hero-eeum-strip" class="hero-eeum-strip tabular"></div>
           <div id="hero-budget-wrap" class="budget-wrap">
             <div class="budget-header">
               <span class="budget-title">월간 목표 예산</span>
@@ -825,36 +826,38 @@
             </p>
           </article>
 
-          <!-- ② 인천e음 스크린샷 바로 올리기 -->
+          <!-- ② 인천e음 사진·텍스트 분석 (이용내역 / 캐시·충전 구분 후 확인 등록) -->
           <article class="card">
             <div class="card-header" style="margin-bottom:10px">
               <div>
                 <h2 class="card-title">📷 인천e음 이용내역 사진 올리기</h2>
-                <p class="card-subtitle">충전·적립 행은 자동 제외하고, 캐시백 사용분은 자동 차감해 등록해요</p>
+                <p class="card-subtitle">사진을 올리면 먼저 이용내역·캐시(충전)로 구분해 보여드려요. 확인 후 등록하세요!</p>
               </div>
             </div>
             <input id="eeum-file-input" class="sr-only" type="file" accept="image/*" multiple />
             <label id="eeum-dropzone" class="ocr-dropzone eeum-dropzone" for="eeum-file-input">
               <strong class="ocr-drop-title eeum-drop-title">📷 인천e음 이용내역 사진 올리기 (여러 장 가능)</strong>
-              <span class="ocr-drop-sub">인천e음 앱 이용내역 캡처 선택 시 자동 인식 &amp; 즉시 등록</span>
+              <span class="ocr-drop-sub">미리보기에서 이용내역 · 캐시(충전)를 확인·선택한 뒤 등록해요</span>
             </label>
+
+            <!-- Uploaded 인천e음 Screenshots List -->
+            <div id="eeum-uploads-wrap" class="ocr-uploads-wrap hidden">
+              <div class="ocr-uploads-head">
+                <span id="eeum-uploads-count" class="ocr-uploads-count tabular">업로드한 사진 0장</span>
+                <button id="btn-eeum-clear-uploads" class="text-link-btn muted-link" type="button">전체 비우기</button>
+              </div>
+              <div id="eeum-thumbs" class="ocr-upload-cards"></div>
+            </div>
+
             <div id="eeum-ocr-progress" class="ocr-progress hidden" role="status" aria-live="polite">
               <span class="ocr-spinner" aria-hidden="true"></span>
               <span id="eeum-ocr-progress-text">인천e음 사진 분석 중...</span>
             </div>
-            <div id="eeum-ocr-results" class="eeum-ocr-results hidden"></div>
-          </article>
 
-          <!-- ③ 인천e음 텍스트(라이브 텍스트) 다건 붙여넣기 -->
-          <article class="card">
-            <div class="card-header" style="margin-bottom:10px">
-              <div>
-                <h2 class="card-title">📝 인천e음 텍스트(라이브 텍스트) 다건 등록</h2>
-                <p class="card-subtitle">인천e음 캡처 글자를 길게 눌러 복사한 뒤 붙여넣으면 가장 정확해요</p>
-              </div>
-            </div>
+            <div class="divider" style="margin:14px 0"></div>
+
             <div class="form-group" style="margin-bottom:10px">
-              <label for="eeum-text-input" class="form-label">인천e음 이용내역 텍스트</label>
+              <label for="eeum-text-input" class="form-label">📝 또는 인천e음 텍스트(라이브 텍스트) 다건 붙여넣기</label>
               <textarea id="eeum-text-input" class="form-textarea" rows="5" placeholder="송도정육점&#10;14:22 · 결제완료&#10;-25,000원&#10;캐시백 사용 2,500원"></textarea>
             </div>
             <div class="bulk-actions-row">
@@ -863,14 +866,30 @@
               <button id="btn-eeum-clear" class="btn-ghost" type="button">비우기</button>
             </div>
 
+            <!-- Unified Preview Card (Filter Tabs: 전체 / 이용내역 / 캐시·충전 + Confirm Upload) -->
             <div id="eeum-preview-card" class="ocr-results-card hidden">
               <div class="ocr-results-head">
                 <div id="eeum-preview-summary" class="ocr-results-summary tabular"></div>
+                <span id="eeum-engine-badge" class="ocr-engine-badge">OCR</span>
               </div>
+              <div id="eeum-ocr-warning" class="ocr-ai-hint hidden" style="margin:0 0 10px"></div>
+
+              <!-- Filter Tabs: 전체 / 이용내역 / 캐시·충전 -->
+              <div id="eeum-kind-tabs" class="eeum-kind-tabs" role="tablist" aria-label="인천e음 항목 구분">
+                <button type="button" class="eeum-kind-btn" data-eeum-kind="all">전체 (0)</button>
+                <button type="button" class="eeum-kind-btn active" data-eeum-kind="usage">이용내역 (0)</button>
+                <button type="button" class="eeum-kind-btn" data-eeum-kind="cash">캐시·충전 (0)</button>
+              </div>
+
+              <div class="eeum-preview-toolbar">
+                <span id="eeum-kind-hint" class="eeum-kind-hint">이용내역만 기본 선택되어 있어요</span>
+                <button id="btn-eeum-toggle-all" class="text-link-btn" type="button">현재 탭 전체 해제</button>
+              </div>
+
               <div id="eeum-preview-list" class="ocr-results-list"></div>
               <div id="eeum-save-wrap" class="ocr-preview-actions hidden">
                 <button id="btn-eeum-save" class="btn-primary eeum-btn full-width" type="button">
-                  선택한 0건 인천e음 등록
+                  선택한 0건 인천e음 등록하기
                 </button>
               </div>
             </div>

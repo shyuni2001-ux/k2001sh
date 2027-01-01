@@ -573,6 +573,45 @@ class TestAnalyticsSummaryMath(LiveServerTestCase):
         self.assertIsNone(zero_summary["monthly"]["prev_month_pct"])
         self.assertIsNone(zero_summary["monthly"]["prev_year_same_month_pct"])
 
+    def test_analytics_eeum_summary_monthly_quarterly_yearly(self) -> None:
+        # 2026-01 (Q1): 인천e음 50,000 + 신한카드 50,000
+        self._add_tx(tx_datetime="2026-01-15T12:00:00", amount=50_000, merchant="송도마트", card_company="인천e음", category="쇼핑/생활")
+        self._add_tx(tx_datetime="2026-01-16T12:00:00", amount=50_000, merchant="스타벅스", card_company="신한카드", category="식비")
+        # 2026-04 (Q2): 인천e음 30,000 + 20,000 - 10,000(cancel) = 40,000 (2 approvals); 삼성카드 160,000 -> total 200,000 (20.0%)
+        self._add_tx(tx_datetime="2026-04-05T12:00:00", amount=30_000, merchant="송도정육점", card_company="인천e음", category="식비")
+        self._add_tx(tx_datetime="2026-04-10T18:00:00", amount=20_000, merchant="파리바게뜨", card_company="인천e음", category="식비")
+        self._add_tx(tx_datetime="2026-04-11T09:00:00", amount=10_000, merchant="파리바게뜨", card_company="인천e음", category="식비", tx_type="cancel")
+        self._add_tx(tx_datetime="2026-04-12T15:00:00", amount=160_000, merchant="쿠팡", card_company="삼성카드", category="쇼핑/생활")
+        # 2026-05 (Q2): 인천e음 60,000 -> Q2 total = 260,000, eeum = 100,000 (38.5%), other = 160,000
+        self._add_tx(tx_datetime="2026-05-03T11:00:00", amount=60_000, merchant="송도약국", card_company="인천e음", category="의료/건강")
+
+        st, _, summary = self.request_json("GET", "/api/analytics/summary?year=2026&month=4&quarter=2")
+        self.assertEqual(st, 200)
+
+        # Monthly (2026-04): total=200k, eeum=40k, count=2, pct=20.0, other=160k
+        m_es = summary["monthly"]["eeum_summary"]
+        self.assertEqual(summary["monthly"]["total"], 200_000)
+        self.assertEqual(m_es, {"total": 40_000, "count": 2, "pct": 20.0, "other_cards_total": 160_000})
+
+        # Quarterly (2026 Q2): total=260k, eeum=100k, count=3, pct=38.5, other=160k
+        q_es = summary["quarterly"]["eeum_summary"]
+        self.assertEqual(summary["quarterly"]["total"], 260_000)
+        self.assertEqual(q_es, {"total": 100_000, "count": 3, "pct": 38.5, "other_cards_total": 160_000})
+
+        # Yearly (2026): total=360k, eeum=150k, count=4, pct=41.7, other=210k
+        y_es = summary["yearly"]["eeum_summary"]
+        self.assertEqual(summary["yearly"]["total"], 360_000)
+        self.assertEqual(y_es, {"total": 150_000, "count": 4, "pct": 41.7, "other_cards_total": 210_000})
+
+        # Empty period zero-division safety
+        st_empty, _, empty_sum = self.request_json("GET", "/api/analytics/summary?year=2025&month=1&quarter=1")
+        self.assertEqual(st_empty, 200)
+        for scope in ("monthly", "quarterly", "yearly"):
+            self.assertEqual(
+                empty_sum[scope]["eeum_summary"],
+                {"total": 0, "count": 0, "pct": 0.0, "other_cards_total": 0},
+            )
+
 
 class TestTransactionsCRUDAndDemoLifecycle(LiveServerTestCase):
     auto_seed = False

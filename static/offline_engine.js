@@ -632,6 +632,24 @@
       }));
     const yBd = buildBreakdowns(curYRows);
 
+    function computeEeumSummary(sliceRows, totalVal) {
+      let eTotal = 0;
+      let eCount = 0;
+      (sliceRows || []).forEach((r) => {
+        if (r.card_company === "인천e음") {
+          eTotal += Math.round(Number(r.amount) || 0);
+          if (r.tx_type !== "cancel") eCount += 1;
+        }
+      });
+      const pct = totalVal > 0 ? Number(((eTotal / totalVal) * 100.0).toFixed(1)) : 0.0;
+      return {
+        total: eTotal,
+        count: eCount,
+        pct,
+        other_cards_total: totalVal - eTotal
+      };
+    }
+
     return {
       period: { year: selYear, month: selMonth, quarter: selQuarter },
       monthly: {
@@ -653,7 +671,8 @@
         recent_6_months: recent6,
         by_card: mBd.by_card,
         by_category: mBd.by_category,
-        top_merchants: mBd.top_merchants
+        top_merchants: mBd.top_merchants,
+        eeum_summary: computeEeumSummary(curMRows, mTotal)
       },
       quarterly: {
         quarter: selQuarter,
@@ -670,7 +689,8 @@
         months_in_quarter: monthsInQuarter,
         by_card: qBd.by_card,
         by_category: qBd.by_category,
-        top_merchants: qBd.top_merchants
+        top_merchants: qBd.top_merchants,
+        eeum_summary: computeEeumSummary(curQRows, qTotal)
       },
       yearly: {
         year: selYear,
@@ -684,7 +704,8 @@
         yearly_totals: yearlyTotals,
         by_card: yBd.by_card,
         by_category: yBd.by_category,
-        top_merchants: yBd.top_merchants
+        top_merchants: yBd.top_merchants,
+        eeum_summary: computeEeumSummary(curYRows, yTotal)
       }
     };
   }

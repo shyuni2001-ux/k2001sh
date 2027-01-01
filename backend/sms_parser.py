@@ -621,7 +621,7 @@ _BANK_TRANSFER_ONLY_RE = re.compile(
 _TOPUP_OR_REWARD_ONLY_RE = re.compile(
     r"(?:자동\s*충전|계좌\s*충전|잔액\s*충전|충전\s*완료|충전\s*취소|"
     r"(?:^|[\s·•|])충전(?=$|[\s·•|\d])|"
-    r"캐시백\s*(?:적립|지급)|인센티브\s*지급)"
+    r"캐시백\s*(?:적립|지급)|인센티브\s*지급|환불\s*입금)"
 )
 _MERCHANT_PAYMENT_SIGNAL_RE = re.compile(
     r"(?:결제\s*완료|결제\s*취소|승인\s*취소|결제|승인)"
@@ -644,7 +644,7 @@ _BARE_CASHBACK_AMT_RE = re.compile(
     r"캐시백[ \t]*[:.]?[ \t]*-?[ \t]*([\d,]+)[ \t]*원?"
 )
 _CASHBACK_OR_PREPAID_LINE_RE = re.compile(
-    r"^(?:[\(\[]?\s*(?:캐시백|포인트|인센티브|적립|충전금|결제충전금)\b.*)$"
+    r"^(?:[\(\[]?\s*(?:캐시백|포인트|인센티브|적립|충전금|결제충전금)\b.*\d+.*)$"
 )
 
 _CANCEL_RE = re.compile(
@@ -2717,6 +2717,127 @@ def _apply_date_hint(text: str, date_hint: str | None) -> str:
     return f"{date_hint} {text}"
 
 
+def _parse_eeum_cash_row(
+    row_text: str,
+    *,
+    sender: str = "",
+    received_at: str | None = None,
+    explicit_label: str | None = None,
+    allow_bare_comma: bool = False,
+) -> dict[str, Any] | None:
+    """Parse a standalone 인천e음 cash/top-up/reward row for preview (eeum_kind='cash')."""
+    normalized_row = normalize_ocr_text(row_text)
+    if not normalized_row:
+        return None
+    if not _TOPUP_OR_REWARD_ONLY_RE.search(normalized_row):
+        return None
+    if _MERCHANT_PAYMENT_SIGNAL_RE.search(normalized_row):
+        return None
+
+    ref_dt = _parse_reference_datetime(received_at)
+    acc_amt, text_no_acc = _extract_accumulated_and_strip(normalized_row)
+    raw_amount, currency, is_neg = _extract_amount_and_currency(
+        text_no_acc, allow_bare_comma=allow_bare_comma
+    )
+    if raw_amount is None or raw_amount <= 0:
+        return None
+
+    tx_datetime, found_dt = _extract_datetime(text_no_acc, ref_dt)
+    if not found_dt:
+        tm = re.search(r"(?<!\d)(\d{1,2}):(\d{2})(?::(\d{2}))?(?!\d)", text_no_acc)
+        if tm:
+            hh, mm, ss = int(tm.group(1)), int(tm.group(2)), int(tm.group(3) or 0)
+            if 0 <= hh <= 23 and 0 <= mm <= 59 and 0 <= ss <= 59:
+                tx_datetime = ref_dt.replace(hour=hh, minute=mm, second=ss).strftime(
+                    "%Y-%m-%dT%H:%M:%S"
+                )
+
+    is_cancel = is_neg or bool(re.search(r"(?:충전\s*취소|환불|취소)", normalized_row))
+    tx_type = "cancel" if is_cancel else "approval"
+    abs_amt = abs(raw_amount)
+    signed_amount = -abs_amt if is_cancel else abs_amt
+
+    # Build clean label (e.g. "계좌 자동충전", "캐시백 적립", "캐시백 지급", "환불입금")
+    label = (explicit_label or "").strip()
+    if not label:
+        first_non_meta = ""
+        for ln in text_no_acc.splitlines():
+            w = ln.strip()
+            if not w:
+                continue
+            w = _DT_FULL_RE.sub(" ", w)
+            w = _DT_MD_TIME_RE.sub(" ", w)
+            w = _DT_FULL_DATE_ONLY_RE.sub(" ", w)
+            w = _DT_MD_ONLY_RE.sub(" ", w)
+            w = _KRW_AMOUNT_RE.sub(" ", w)
+            if allow_bare_comma:
+                w = _BARE_COMMA_AMOUNT_RE.sub(" ", w)
+            w = re.sub(r"(?<!\d)\d{1,2}:\d{2}(?::\d{2})?(?!\d)", " ", w)
+            w = re.sub(
+                r"\[(?:Web발신|인천e음|인천이음|이음카드|코나카드|코나아이)\]",
+                " ",
+                w,
+                flags=re.IGNORECASE,
+            )
+            w = _INCHEON_EEUM_RE.sub(" ", w)
+            w = re.sub(r"[·•|+]", " ", w)
+            w = _strip_merchant_edges(w)
+            if w and not re.fullmatch(r"[\d\s\-.,*:/()]+", w):
+                first_non_meta = w
+                break
+        label = first_non_meta
+
+    if not label:
+        if "자동충전" in normalized_row or "자동 충전" in normalized_row:
+            label = "계좌 자동충전"
+        elif "계좌충전" in normalized_row or "계좌 충전" in normalized_row:
+            label = "계좌충전"
+        elif "잔액충전" in normalized_row or "잔액 충전" in normalized_row:
+            label = "잔액충전"
+        elif "환불입금" in normalized_row or "환불 입금" in normalized_row:
+            label = "환불입금"
+        elif "인센티브" in normalized_row:
+            label = "인센티브 지급"
+        elif "캐시백" in normalized_row and "지급" in normalized_row:
+            label = "캐시백 지급"
+        elif "캐시백" in normalized_row:
+            label = "캐시백 적립"
+        else:
+            label = "인천e음 충전"
+
+    dedup_hash = _compute_dedup_hash(
+        card_company="인천e음",
+        raw_amount=abs_amt,
+        tx_type=tx_type,
+        merchant=label,
+        tx_datetime=tx_datetime,
+    )
+
+    return {
+        "parsed": True,
+        "eeum_kind": "cash",
+        "card_company": "인천e음",
+        "card_last4": _extract_card_last4(normalized_row),
+        "amount": signed_amount,
+        "raw_amount": abs_amt,
+        "currency": currency,
+        "merchant": label,
+        "category": "기타",
+        "payment_method": "debit",
+        "tax_special_type": "none",
+        "tx_type": tx_type,
+        "installment_months": 0,
+        "accumulated_amount": acc_amt,
+        "tx_datetime": tx_datetime,
+        "memo": "인천e음 캐시·충전 (지출 제외 권장)",
+        "raw_sms": row_text,
+        "sender": (sender or "").strip(),
+        "dedup_hash": dedup_hash,
+        "confidence": 0.85,
+        "error": None,
+    }
+
+
 def _parse_usage_list_block(
     block: str,
     *,
@@ -2727,6 +2848,7 @@ def _parse_usage_list_block(
     has_page_card_context: bool,
     initial_date_str: str | None = None,
     allow_bare_comma: bool = False,
+    include_eeum_cash: bool = False,
 ) -> list[dict[str, Any]]:
     """Extract multiple usage rows (1-line, 2-line, or 3-line card-app items)."""
     ref_dt = _parse_reference_datetime(received_at)
@@ -2748,6 +2870,18 @@ def _parse_usage_list_block(
 
         # Skip app headers, summary totals, and chrome UI strings
         if _USAGE_SUMMARY_OR_UI_LINE_RE.match(ln):
+            i += 1
+            continue
+
+        # Standalone single-line cash/reward row (not attached to a preceding payment row)
+        if (
+            include_eeum_cash
+            and _is_cashback_or_prepaid_detail_line(ln)
+            and _TOPUP_OR_REWARD_ONLY_RE.search(ln)
+            and not _MERCHANT_PAYMENT_SIGNAL_RE.search(ln)
+        ):
+            row_text = _apply_date_hint(ln, current_date_str)
+            assembled.append((row_text, None))
             i += 1
             continue
 
@@ -2811,12 +2945,21 @@ def _parse_usage_list_block(
                 row_parts.extend(sub_lines)
                 row_parts.append(raw_lines[look])
                 i = look + 1
-                # Attach optional trailing subtitle line after amount (e.g. "15:10 · 삼성카드 · 일시불")
+                is_current_topup = bool(
+                    _TOPUP_OR_REWARD_ONLY_RE.search("\n".join(row_parts))
+                    and not _MERCHANT_PAYMENT_SIGNAL_RE.search("\n".join(row_parts))
+                )
+                # Attach optional trailing subtitle line after amount (e.g. "15:10 · 삼성카드 · 일시불"
+                # or "캐시백 사용 2,500원" attached to a payment row — never swallow a standalone
+                # cashback reward line onto a preceding top-up row!)
                 while (
                     i < n
                     and _resolve_standalone_date_header(raw_lines[i], ref_dt) is None
                     and not _USAGE_SUMMARY_OR_UI_LINE_RE.match(raw_lines[i])
                     and _is_usage_subtitle_line(raw_lines[i])
+                    and not (
+                        is_current_topup and _is_cashback_or_prepaid_detail_line(raw_lines[i])
+                    )
                 ):
                     row_parts.append(raw_lines[i])
                     i += 1
@@ -2898,7 +3041,19 @@ def _parse_usage_list_block(
             explicit_merchant=explicit_merchant,
         )
         if parsed["parsed"]:
+            if include_eeum_cash:
+                parsed["eeum_kind"] = "usage"
             parsed_candidates.append(parsed)
+        elif include_eeum_cash:
+            cash_item = _parse_eeum_cash_row(
+                row_text,
+                sender=sender,
+                received_at=received_at,
+                explicit_label=explicit_merchant,
+                allow_bare_comma=allow_bare_comma,
+            )
+            if cash_item is not None:
+                parsed_candidates.append(cash_item)
 
     if not parsed_candidates:
         return []
@@ -2927,8 +3082,14 @@ def parse_multi_card_sms(
     text: str,
     sender: str = "",
     received_at: str | None = None,
+    include_eeum_cash: bool = False,
 ) -> list[dict[str, Any]]:
-    """Extract 1 or multiple valid card transactions from OCR/multi-SMS text."""
+    """Extract 1 or multiple valid card transactions from OCR/multi-SMS text.
+
+    When `include_eeum_cash=True`, every regular merchant payment/cancel gets
+    `eeum_kind="usage"` and standalone 인천e음 top-up/reward rows are also
+    returned with `eeum_kind="cash"` for preview filtering before saving.
+    """
     if not isinstance(text, str) or not text.strip():
         return []
 
@@ -2976,6 +3137,7 @@ def parse_multi_card_sms(
                 has_page_card_context=has_page_card_context,
                 initial_date_str=date_hint,
                 allow_bare_comma=allow_bare_comma,
+                include_eeum_cash=include_eeum_cash,
             )
             if row_items:
                 collected.extend(row_items)
@@ -2992,6 +3154,8 @@ def parse_multi_card_sms(
             allow_usage_row=False,
         )
         if res["parsed"]:
+            if include_eeum_cash:
+                res["eeum_kind"] = "usage"
             collected.append(res)
             continue
 
@@ -3006,8 +3170,22 @@ def parse_multi_card_sms(
                 has_page_card_context=has_page_card_context,
                 initial_date_str=date_hint,
                 allow_bare_comma=allow_bare_comma,
+                include_eeum_cash=include_eeum_cash,
             )
-            collected.extend(row_items)
+            if row_items:
+                collected.extend(row_items)
+                continue
+
+        # Standalone 인천e음 cash/top-up/reward block (e.g. "캐시백 지급 +5,000원") when previewing cash
+        if include_eeum_cash:
+            cash_item = _parse_eeum_cash_row(
+                block_with_date,
+                sender=inferred_sender,
+                received_at=received_at,
+                allow_bare_comma=allow_bare_comma,
+            )
+            if cash_item is not None:
+                collected.append(cash_item)
 
     # Final fallback: try parsing the whole normalized blob directly as 1 SMS
     # (or as a whole usage-history list if splitting fragmented 2/3-line pairs)
@@ -3021,6 +3199,8 @@ def parse_multi_card_sms(
             allow_usage_row=False,
         )
         if direct["parsed"]:
+            if include_eeum_cash:
+                direct["eeum_kind"] = "usage"
             collected.append(direct)
         else:
             collected.extend(
@@ -3032,8 +3212,18 @@ def parse_multi_card_sms(
                     received_at=received_at,
                     has_page_card_context=has_page_card_context,
                     allow_bare_comma=allow_bare_comma,
+                    include_eeum_cash=include_eeum_cash,
                 )
             )
+            if not collected and include_eeum_cash:
+                cash_item = _parse_eeum_cash_row(
+                    normalized,
+                    sender=inferred_sender,
+                    received_at=received_at,
+                    allow_bare_comma=allow_bare_comma,
+                )
+                if cash_item is not None:
+                    collected.append(cash_item)
 
     # Deduplicate by dedup_hash while preserving original order
     seen_hashes: set[str] = set()
@@ -3041,6 +3231,8 @@ def parse_multi_card_sms(
     for item in collected:
         if not item.get("parsed"):
             continue
+        if include_eeum_cash and "eeum_kind" not in item:
+            item["eeum_kind"] = "usage"
         dh = item.get("dedup_hash", "")
         if dh and dh in seen_hashes:
             continue

@@ -140,10 +140,33 @@ def _normalize_gemini_datetime(val: Any, received_at: str | None = None) -> str:
     return dt.datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
 
 
+EEUM_CASH_KEYWORDS = (
+    "계좌 자동충전",
+    "자동충전",
+    "계좌충전",
+    "잔액충전",
+    "충전완료",
+    "캐시백 적립",
+    "캐시백 지급",
+    "인센티브 지급",
+    "환불입금",
+)
+
+
+def _is_eeum_cash_merchant(merchant: str) -> bool:
+    m = (merchant or "").strip()
+    if not m:
+        return False
+    if m in ("충전", "캐시백", "인센티브"):
+        return True
+    return any(kw in m for kw in EEUM_CASH_KEYWORDS)
+
+
 def _normalize_gemini_transactions(
     payload: Any,
     received_at: str | None = None,
     source_hint: str = "",
+    include_eeum_cash: bool = False,
 ) -> tuple[str, list[dict[str, Any]]]:
     """Validate and convert Gemini Vision structured JSON into parse_card_sms-shaped dicts."""
     from backend.sms_parser import (
@@ -171,6 +194,15 @@ def _normalize_gemini_transactions(
             continue
         merchant = str(item.get("merchant") or "").strip()
         if not merchant:
+            continue
+
+        kind_raw = str(item.get("eeum_kind") or "").strip().lower()
+        if kind_raw == "cash" or _is_eeum_cash_merchant(merchant):
+            eeum_kind = "cash"
+        else:
+            eeum_kind = "usage"
+
+        if eeum_kind == "cash" and not include_eeum_cash:
             continue
 
         amt_raw = item.get("amount")
@@ -242,10 +274,16 @@ def _normalize_gemini_transactions(
         card_last4 = str(card_last4_raw).strip() if card_last4_raw else None
         raw_sms = str(item.get("raw_line") or f"{card_company} {merchant} {signed_amount:,}원 {tx_datetime[:16]}")
         memo = str(item.get("memo") or "").strip()
+        if eeum_kind == "cash":
+            category = "기타"
+            tax_special_type = "none"
+            if not memo:
+                memo = "인천e음 캐시·충전 (지출 제외 권장)"
 
         results.append(
             {
                 "parsed": True,
+                "eeum_kind": eeum_kind,
                 "card_company": card_company,
                 "card_last4": card_last4,
                 "amount": signed_amount,
@@ -287,6 +325,7 @@ def _extract_structured_via_gemini(
     mime_type: str = "",
     received_at: str | None = None,
     source_hint: str = "",
+    include_eeum_cash: bool = False,
 ) -> tuple[str | None, list[dict[str, Any]] | None, str | None]:
     clean_key = str(api_key or "").strip()
     if not clean_key:
@@ -306,12 +345,27 @@ def _extract_structured_via_gemini(
     card_enum = "|".join(CARD_COMPANIES)
     cat_enum = "|".join(CATEGORIES)
 
+    is_eeum_hint = str(source_hint or "").strip().lower() == "incheon_eeum"
     hint_prefix = ""
-    if str(source_hint or "").strip().lower() == "incheon_eeum":
+    if is_eeum_hint:
         hint_prefix = (
             "중요: 이 이미지는 인천e음(코나아이 지역화폐) 앱 이용내역 캡처입니다. "
-            "모든 결제/취소 내역의 card_company는 반드시 '인천e음', payment_method는 반드시 'debit'으로 설정하세요.\n"
+            "모든 결제/취소/충전 내역의 card_company는 반드시 '인천e음', payment_method는 반드시 'debit'으로 설정하세요.\n"
         )
+
+    if is_eeum_hint and include_eeum_cash:
+        eeum_cash_rule = (
+            '   - 각 항목에 "eeum_kind": "usage" | "cash"를 반드시 표시하세요.\n'
+            '   - 실제 가맹점 결제/취소 내역은 "eeum_kind": "usage"로 분류하세요.\n'
+            '   - 계좌충전·자동충전·잔액충전·충전완료·캐시백 적립/지급·인센티브 지급 등 캐시/충전 단독 행도 누락하지 말고 '
+            '"eeum_kind": "cash", "category": "기타"로 포함해 사용자가 탭에서 구분할 수 있게 하세요.\n'
+        )
+        eeum_kind_field = ', "eeum_kind": "usage|cash"'
+    else:
+        eeum_cash_rule = (
+            "   - 지출이 아닌 충전/적립 단독 행(충전, 자동충전, 계좌충전, 잔액충전, 충전완료, 캐시백 적립/지급 단독 행)은 transactions에서 반드시 제외하세요.\n"
+        )
+        eeum_kind_field = ""
 
     prompt = (
         f"{hint_prefix}"
@@ -325,13 +379,13 @@ def _extract_structured_via_gemini(
         '"tx_type": "approval|cancel", "installment_months": 0, '
         '"tx_datetime": "YYYY-MM-DDTHH:MM:SS", '
         f'"category": "{cat_enum}", '
-        '"memo": "캐시백 차감 등 비고(없으면 빈 문자열)"}]}\n'
+        f'"memo": "캐시백 차감 등 비고(없으면 빈 문자열)"{eeum_kind_field}}}]}}\n'
         "주의:\n"
         "1. 카드앱 이용내역의 '-6,500원' 지출 표기는 취소가 아니라 approval(양수 6500)입니다. "
         "명시적으로 '취소/승인취소/결제취소/환불'일 때만 tx_type='cancel'로 하세요. 총합계/잔액/누적금액은 거래로 넣지 마세요.\n"
         "2. 인천e음(인천이음/이음카드/코나카드) 지역화폐 스크린샷 규칙:\n"
         "   - card_company는 반드시 \"인천e음\", payment_method는 반드시 \"debit\"으로 설정하세요.\n"
-        "   - 지출이 아닌 충전/적립 단독 행(충전, 자동충전, 계좌충전, 잔액충전, 충전완료, 캐시백 적립/지급 단독 행)은 transactions에서 반드시 제외하세요.\n"
+        f"{eeum_cash_rule}"
         "   - 결제 내역에 '충전금' 결제액 또는 '캐시백 사용' 금액이 총액과 함께 표시된 경우, amount에는 반드시 실제 충전금 결제액(총액 - 캐시백 사용액)을 넣고 "
         'memo에 예: "인천e음 · 캐시백 2,500원 차감 (총 25,000원)"처럼 간결히 기록하세요. (캐시백 적립액은 차감하지 마세요.)'
     )
@@ -386,6 +440,7 @@ def _extract_structured_via_gemini(
                 parsed_json,
                 received_at=received_at,
                 source_hint=source_hint,
+                include_eeum_cash=include_eeum_cash,
             )
             return raw_text, items, None
         except urllib.error.HTTPError as exc:
@@ -881,6 +936,7 @@ def _parse_ocr_text_with_hint(
     raw_text: str,
     received_at: str | None = None,
     source_hint: str = "",
+    include_eeum_cash: bool = False,
 ) -> list[dict[str, Any]]:
     from backend.sms_parser import parse_multi_card_sms
 
@@ -889,9 +945,21 @@ def _parse_ocr_text_with_hint(
     if is_eeum and raw_text.strip() and "인천e음" not in raw_text[:80] and "인천이음" not in raw_text[:80]:
         text_in = f"인천e음 이용내역\n{raw_text}"
 
-    items = list(parse_multi_card_sms(text_in, received_at=received_at))
-    if is_eeum:
-        for item in items:
+    try:
+        items = list(
+            parse_multi_card_sms(
+                text_in,
+                received_at=received_at,
+                include_eeum_cash=include_eeum_cash,
+            )
+        )
+    except TypeError:
+        items = list(parse_multi_card_sms(text_in, received_at=received_at))
+
+    for item in items:
+        if "eeum_kind" not in item or item["eeum_kind"] not in ("usage", "cash"):
+            item["eeum_kind"] = "cash" if _is_eeum_cash_merchant(str(item.get("merchant") or "")) else "usage"
+        if is_eeum:
             item["card_company"] = "인천e음"
             item["payment_method"] = "debit"
             norm_key = "|".join(
@@ -913,6 +981,7 @@ def _extract_transactions_via_tesseract_multipass(
     mime_type: str = "",
     received_at: str | None = None,
     source_hint: str = "",
+    include_eeum_cash: bool = False,
 ) -> tuple[str, list[dict[str, Any]]]:
     """Fast time-budgeted multi-pass Tesseract OCR safe for Render Free 0.1 vCPU."""
     if not _find_tesseract():
@@ -935,7 +1004,12 @@ def _extract_transactions_via_tesseract_multipass(
 
         def _consider(txt: str) -> None:
             nonlocal best_text, best_items
-            items = _parse_ocr_text_with_hint(txt, received_at=received_at, source_hint=source_hint)
+            items = _parse_ocr_text_with_hint(
+                txt,
+                received_at=received_at,
+                source_hint=source_hint,
+                include_eeum_cash=include_eeum_cash,
+            )
             if (len(items), len(txt)) > (len(best_items), len(best_text)):
                 best_text = txt
                 best_items = items
@@ -1028,6 +1102,7 @@ def extract_transactions_from_image(
     data_dir: Path | str | None = None,
     gemini_api_key: str | None = None,
     source_hint: str = "",
+    include_eeum_cash: bool = False,
 ) -> dict[str, Any]:
     """Run OCR on an image and extract 0..N Korean card transactions."""
     if not image_bytes:
@@ -1052,12 +1127,18 @@ def extract_transactions_from_image(
             mime_type=mime_type,
             received_at=received_at,
             source_hint=source_hint,
+            include_eeum_cash=include_eeum_cash,
         )
         if gem_err is None and gem_items is not None:
             raw_t = gem_raw_text or ""
             items_out = gem_items
             if not items_out and raw_t:
-                items_out = _parse_ocr_text_with_hint(raw_t, received_at=received_at, source_hint=source_hint)
+                items_out = _parse_ocr_text_with_hint(
+                    raw_t,
+                    received_at=received_at,
+                    source_hint=source_hint,
+                    include_eeum_cash=include_eeum_cash,
+                )
             return {
                 "ok": True,
                 "engine": "gemini_vision",
@@ -1078,6 +1159,7 @@ def extract_transactions_from_image(
                 mime_type=mime_type,
                 received_at=received_at,
                 source_hint=source_hint,
+                include_eeum_cash=include_eeum_cash,
             )
             return {
                 "ok": True,
@@ -1115,6 +1197,7 @@ def extract_transactions_from_image(
                     mime_type=mime_type,
                     received_at=received_at,
                     source_hint=source_hint,
+                    include_eeum_cash=include_eeum_cash,
                 )
                 return {
                     "ok": True,
@@ -1136,7 +1219,12 @@ def extract_transactions_from_image(
             "warning": gemini_warning,
         }
 
-    parsed_items = _parse_ocr_text_with_hint(raw_text, received_at=received_at, source_hint=source_hint)
+    parsed_items = _parse_ocr_text_with_hint(
+        raw_text,
+        received_at=received_at,
+        source_hint=source_hint,
+        include_eeum_cash=include_eeum_cash,
+    )
     return {
         "ok": True,
         "engine": engine,

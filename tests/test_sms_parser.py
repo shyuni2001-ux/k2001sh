@@ -1892,6 +1892,118 @@ class TestIncheonEeumSupport(unittest.TestCase):
         self.assertTrue(any(p["tx_type"] == "approval" and p["memo"] for p in parsed_samples))
         self.assertTrue(any(p["tx_type"] == "cancel" and p["amount"] < 0 for p in parsed_samples))
 
+    def test_80_include_eeum_cash_distinguishes_usage_vs_cash_in_preview(self) -> None:
+        mixed_dump = (
+            "인천e음 이용내역\n"
+            "2026.12.28\n"
+            "송도정육점\n"
+            "14:22 · 결제완료\n"
+            "-25,000원\n"
+            "캐시백 사용 2,500원\n"
+            "\n"
+            "계좌 자동충전\n"
+            "10:00 · 충전완료\n"
+            "+200,000원\n"
+            "\n"
+            "캐시백 지급 +5,000원\n"
+            "\n"
+            "파리바게뜨 송도점\n"
+            "09:15 · 결제완료\n"
+            "-12,000원\n"
+            "캐시백 적립 1,200원\n"
+            "\n"
+            "송도센트럴약국\n"
+            "18:05 · 결제취소\n"
+            "4,600원"
+        )
+        compact_dump = "\n".join(ln for ln in mixed_dump.splitlines() if ln.strip())
+
+        for label, blob in (("with_blanks", mixed_dump), ("compact", compact_dump)):
+            # Default include_eeum_cash=False excludes cash/top-up/reward rows
+            usage_only = parse_multi_card_sms(blob, received_at=self.REF_TIME)
+            self.assertEqual(len(usage_only), 3, label)
+            self.assertEqual(
+                [x["merchant"] for x in usage_only],
+                ["송도정육점", "파리바게뜨 송도점", "송도센트럴약국"],
+                label,
+            )
+
+            # include_eeum_cash=True includes both usage and cash rows cleanly tagged
+            all_items = parse_multi_card_sms(
+                blob, received_at=self.REF_TIME, include_eeum_cash=True
+            )
+            self.assertEqual(
+                len(all_items),
+                5,
+                f"{label}: got {[(x['merchant'], x.get('eeum_kind')) for x in all_items]}",
+            )
+            usage_items = [x for x in all_items if x.get("eeum_kind") == "usage"]
+            cash_items = [x for x in all_items if x.get("eeum_kind") == "cash"]
+            self.assertEqual(len(usage_items), 3, label)
+            self.assertEqual(len(cash_items), 2, label)
+
+            self.assertEqual(
+                [(x["merchant"], x["amount"]) for x in usage_items],
+                [
+                    ("송도정육점", 22500),
+                    ("파리바게뜨 송도점", 12000),
+                    ("송도센트럴약국", -4600),
+                ],
+                label,
+            )
+
+            # Verify exact cash row schema & values
+            topup, reward = cash_items[0], cash_items[1]
+            self.assertTrue(topup["parsed"])
+            self.assertEqual(topup["eeum_kind"], "cash")
+            self.assertEqual(topup["card_company"], "인천e음")
+            self.assertEqual(topup["payment_method"], "debit")
+            self.assertEqual(topup["category"], "기타")
+            self.assertEqual(topup["tx_type"], "approval")
+            self.assertEqual(topup["amount"], 200000)
+            self.assertEqual(topup["raw_amount"], 200000)
+            self.assertEqual(topup["merchant"], "계좌 자동충전")
+            self.assertEqual(topup["memo"], "인천e음 캐시·충전 (지출 제외 권장)")
+            self.assertEqual(topup["tx_datetime"], "2026-12-28T10:00:00")
+            self.assertEqual(topup["tax_special_type"], "none")
+            self.assertEqual(topup["installment_months"], 0)
+            self.assertEqual(topup["currency"], "KRW")
+            self.assertEqual(len(topup["dedup_hash"]), 64)
+
+            self.assertTrue(reward["parsed"])
+            self.assertEqual(reward["eeum_kind"], "cash")
+            self.assertEqual(reward["card_company"], "인천e음")
+            self.assertEqual(reward["payment_method"], "debit")
+            self.assertEqual(reward["category"], "기타")
+            self.assertEqual(reward["tx_type"], "approval")
+            self.assertEqual(reward["amount"], 5000)
+            self.assertEqual(reward["raw_amount"], 5000)
+            self.assertEqual(reward["merchant"], "캐시백 지급")
+            self.assertEqual(reward["memo"], "인천e음 캐시·충전 (지출 제외 권장)")
+            self.assertEqual(len(reward["dedup_hash"]), 64)
+
+    def test_81_include_eeum_cash_dedup_and_refund_cash_row(self) -> None:
+        blob = (
+            "인천e음 이용내역\n"
+            "2026.12.28\n"
+            "환불입금\n"
+            "11:30 · 충전취소\n"
+            "-50,000원\n"
+            "\n"
+            "환불입금\n"
+            "11:30 · 충전취소\n"
+            "-50,000원"
+        )
+        self.assertEqual(parse_multi_card_sms(blob, received_at=self.REF_TIME), [])
+        items = parse_multi_card_sms(
+            blob, received_at=self.REF_TIME, include_eeum_cash=True
+        )
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["eeum_kind"], "cash")
+        self.assertEqual(items[0]["tx_type"], "cancel")
+        self.assertEqual(items[0]["raw_amount"], 50000)
+        self.assertEqual(items[0]["merchant"], "환불입금")
+
 
 if __name__ == "__main__":
     unittest.main()

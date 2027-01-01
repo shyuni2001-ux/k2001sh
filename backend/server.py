@@ -1189,7 +1189,7 @@ class LedgerRequestHandler(BaseHTTPRequestHandler):
     def _extract_ocr_request(
         self,
         params: dict[str, list[str]],
-    ) -> tuple[list[tuple[str, bytes, str]], bool, str | None, str]:
+    ) -> tuple[list[tuple[str, bytes, str]], bool, str | None, str, bool]:
         """Parse JSON base64 or multipart/form-data OCR upload (up to 20 MB, max 10 images)."""
         max_ocr_bytes = 20 * 1024 * 1024
         content_type_full = self.headers.get("Content-Type") or ""
@@ -1201,6 +1201,10 @@ class LedgerRequestHandler(BaseHTTPRequestHandler):
             auto_save = auto_save_q.lower() not in ("false", "0", "no")
         received_at = _parse_optional_str(params, "received_at")
         source_hint = (_parse_optional_str(params, "source_hint") or "").strip().lower()
+        include_eeum_cash_opt: bool | None = None
+        inc_q = _parse_optional_str(params, "include_eeum_cash")
+        if inc_q is not None:
+            include_eeum_cash_opt = inc_q.lower() in ("true", "1", "yes")
 
         images: list[tuple[str, bytes, str]] = []
 
@@ -1239,6 +1243,10 @@ class LedgerRequestHandler(BaseHTTPRequestHandler):
                     val = payload.decode("utf-8", errors="replace").strip().lower()
                     if val:
                         source_hint = val
+                elif name == "include_eeum_cash":
+                    val = payload.decode("utf-8", errors="replace").strip().lower()
+                    if val:
+                        include_eeum_cash_opt = val in ("true", "1", "yes")
         else:
             body = self._read_json_body(max_bytes=max_ocr_bytes)
             if "auto_save" in body and body["auto_save"] is not None:
@@ -1251,6 +1259,12 @@ class LedgerRequestHandler(BaseHTTPRequestHandler):
                 received_at = str(body["received_at"]).strip()
             if body.get("source_hint"):
                 source_hint = str(body["source_hint"]).strip().lower()
+            if "include_eeum_cash" in body and body["include_eeum_cash"] is not None:
+                val = body["include_eeum_cash"]
+                if isinstance(val, str):
+                    include_eeum_cash_opt = val.strip().lower() in ("true", "1", "yes")
+                else:
+                    include_eeum_cash_opt = bool(val)
 
             raw_list = body.get("images")
             if isinstance(raw_list, list):
@@ -1276,10 +1290,15 @@ class LedgerRequestHandler(BaseHTTPRequestHandler):
         if len(images) > 10:
             raise ValueError("한 번에 최대 10장의 이미지만 업로드할 수 있습니다.")
 
-        return images, auto_save, received_at, source_hint
+        include_eeum_cash = (
+            include_eeum_cash_opt
+            if include_eeum_cash_opt is not None
+            else (source_hint == "incheon_eeum" and not auto_save)
+        )
+        return images, auto_save, received_at, source_hint, include_eeum_cash
 
     def _handle_sms_ocr(self, params: dict[str, list[str]]) -> None:
-        images, auto_save, received_at, source_hint = self._extract_ocr_request(params)
+        images, auto_save, received_at, source_hint, include_eeum_cash = self._extract_ocr_request(params)
         data_dir = self.server.db.db_path.parent
         gemini_key = self.server.db.get_gemini_api_key()
 
@@ -1290,6 +1309,8 @@ class LedgerRequestHandler(BaseHTTPRequestHandler):
         engine_used = "none"
         created_count = 0
         duplicate_count = 0
+        usage_count = 0
+        cash_count = 0
         created_txs: list[dict[str, Any]] = []
         seen_hashes_preview: set[str] = set()
 
@@ -1302,6 +1323,7 @@ class LedgerRequestHandler(BaseHTTPRequestHandler):
                 data_dir=data_dir,
                 gemini_api_key=gemini_key,
                 source_hint=source_hint,
+                include_eeum_cash=include_eeum_cash,
             )
             if ocr_res.get("warning"):
                 ocr_warnings.append(str(ocr_res["warning"]))
@@ -1324,7 +1346,24 @@ class LedgerRequestHandler(BaseHTTPRequestHandler):
             )
 
             for parsed in parsed_list:
+                eeum_kind = str(parsed.get("eeum_kind") or "usage")
+                if eeum_kind == "cash":
+                    cash_count += 1
+                else:
+                    usage_count += 1
+
                 if auto_save:
+                    if eeum_kind == "cash":
+                        result_items.append(
+                            {
+                                "filename": filename,
+                                "status": "skipped_cash",
+                                "eeum_kind": "cash",
+                                "parsed": parsed,
+                                "transaction": None,
+                            }
+                        )
+                        continue
                     tx_data = {
                         "card_company": parsed["card_company"],
                         "card_last4": parsed.get("card_last4"),
@@ -1352,6 +1391,7 @@ class LedgerRequestHandler(BaseHTTPRequestHandler):
                             {
                                 "filename": filename,
                                 "status": "duplicate",
+                                "eeum_kind": eeum_kind,
                                 "parsed": parsed,
                                 "transaction": tx,
                             }
@@ -1363,6 +1403,7 @@ class LedgerRequestHandler(BaseHTTPRequestHandler):
                             {
                                 "filename": filename,
                                 "status": "created",
+                                "eeum_kind": eeum_kind,
                                 "parsed": parsed,
                                 "transaction": tx,
                             }
@@ -1376,6 +1417,7 @@ class LedgerRequestHandler(BaseHTTPRequestHandler):
                             {
                                 "filename": filename,
                                 "status": "duplicate",
+                                "eeum_kind": eeum_kind,
                                 "parsed": parsed,
                                 "transaction": existing,
                             }
@@ -1387,6 +1429,7 @@ class LedgerRequestHandler(BaseHTTPRequestHandler):
                             {
                                 "filename": filename,
                                 "status": "ready",
+                                "eeum_kind": eeum_kind,
                                 "parsed": parsed,
                                 "transaction": None,
                             }
@@ -1403,6 +1446,8 @@ class LedgerRequestHandler(BaseHTTPRequestHandler):
                     "auto_save": auto_save,
                     "image_count": len(images),
                     "detected_count": 0,
+                    "usage_count": 0,
+                    "cash_count": 0,
                     "created_count": 0,
                     "duplicate_count": 0,
                     "raw_texts": raw_texts,
@@ -1428,6 +1473,8 @@ class LedgerRequestHandler(BaseHTTPRequestHandler):
             "auto_save": auto_save,
             "image_count": len(images),
             "detected_count": len(result_items),
+            "usage_count": usage_count,
+            "cash_count": cash_count,
             "created_count": created_count,
             "duplicate_count": duplicate_count,
             "raw_texts": raw_texts,
@@ -1666,6 +1713,19 @@ class LedgerRequestHandler(BaseHTTPRequestHandler):
             else:
                 auto_save = bool(val)
         received_at = str(body["received_at"]).strip() if body.get("received_at") else None
+        source_hint = str(body.get("source_hint") or "").strip().lower()
+        include_eeum_cash_opt: bool | None = None
+        if "include_eeum_cash" in body and body["include_eeum_cash"] is not None:
+            val = body["include_eeum_cash"]
+            if isinstance(val, str):
+                include_eeum_cash_opt = val.strip().lower() in ("true", "1", "yes")
+            else:
+                include_eeum_cash_opt = bool(val)
+        include_eeum_cash = (
+            include_eeum_cash_opt
+            if include_eeum_cash_opt is not None
+            else (source_hint == "incheon_eeum" and not auto_save)
+        )
 
         # Route explicit delimited rows (CSV/TSV/pipe without [Web발신]) directly to delimited parser
         # so OCR normalizers don't misinterpret '|' before digits as '1'.
@@ -1690,14 +1750,31 @@ class LedgerRequestHandler(BaseHTTPRequestHandler):
 
         parsed_list: list[dict[str, Any]] = []
         seen_hashes: set[str] = set()
+        is_eeum_hint = source_hint == "incheon_eeum"
 
         def _append_unique(items: list[dict[str, Any]]) -> None:
             for item in items:
+                if "eeum_kind" not in item or item["eeum_kind"] not in ("usage", "cash"):
+                    item["eeum_kind"] = "usage"
+                if is_eeum_hint:
+                    item["card_company"] = "인천e음"
+                    item["payment_method"] = "debit"
+                    norm_key = "|".join(
+                        [
+                            "인천e음",
+                            str(item.get("raw_amount") or 0),
+                            str(item.get("tx_type") or "approval"),
+                            " ".join(str(item.get("merchant") or "").lower().split()),
+                            str(item.get("tx_datetime") or "")[:16],
+                        ]
+                    )
+                    item["dedup_hash"] = hashlib.sha256(norm_key.encode("utf-8")).hexdigest()
                 h = str(item.get("dedup_hash") or "")
                 dup_in_list = any(
                     p.get("raw_amount") == item.get("raw_amount")
                     and str(p.get("merchant") or "").strip().lower() == str(item.get("merchant") or "").strip().lower()
                     and str(p.get("tx_datetime") or "")[:10] == str(item.get("tx_datetime") or "")[:10]
+                    and str(p.get("eeum_kind") or "usage") == str(item.get("eeum_kind") or "usage")
                     for p in parsed_list
                 )
                 if dup_in_list or (h and h in seen_hashes):
@@ -1710,18 +1787,48 @@ class LedgerRequestHandler(BaseHTTPRequestHandler):
             _append_unique(self._parse_delimited_fallback_lines("\n".join(delim_lines), received_at=received_at))
         if sms_lines:
             sms_blob = "\n".join(sms_lines)
-            primary = list(parse_multi_card_sms(sms_blob, received_at=received_at))
+            if is_eeum_hint and sms_blob.strip() and "인천e음" not in sms_blob[:80] and "인천이음" not in sms_blob[:80]:
+                sms_blob = f"인천e음 이용내역\n{sms_blob}"
+            try:
+                primary = list(
+                    parse_multi_card_sms(
+                        sms_blob,
+                        received_at=received_at,
+                        include_eeum_cash=include_eeum_cash,
+                    )
+                )
+            except TypeError:
+                primary = list(parse_multi_card_sms(sms_blob, received_at=received_at))
             _append_unique(primary)
             if not primary:
-                _append_unique(self._parse_delimited_fallback_lines(sms_blob, received_at=received_at))
+                _append_unique(self._parse_delimited_fallback_lines("\n".join(sms_lines), received_at=received_at))
         result_items: list[dict[str, Any]] = []
         created_count = 0
         duplicate_count = 0
+        usage_count = 0
+        cash_count = 0
         created_txs: list[dict[str, Any]] = []
         seen_hashes_preview: set[str] = set()
 
         for parsed in parsed_list:
+            eeum_kind = str(parsed.get("eeum_kind") or "usage")
+            if eeum_kind == "cash":
+                cash_count += 1
+            else:
+                usage_count += 1
+
             if auto_save:
+                if eeum_kind == "cash":
+                    result_items.append(
+                        {
+                            "filename": "text",
+                            "status": "skipped_cash",
+                            "eeum_kind": "cash",
+                            "parsed": parsed,
+                            "transaction": None,
+                        }
+                    )
+                    continue
                 tx_data = {
                     "card_company": parsed["card_company"],
                     "card_last4": parsed.get("card_last4"),
@@ -1749,6 +1856,7 @@ class LedgerRequestHandler(BaseHTTPRequestHandler):
                         {
                             "filename": "text",
                             "status": "duplicate",
+                            "eeum_kind": eeum_kind,
                             "parsed": parsed,
                             "transaction": tx,
                         }
@@ -1760,6 +1868,7 @@ class LedgerRequestHandler(BaseHTTPRequestHandler):
                         {
                             "filename": "text",
                             "status": "created",
+                            "eeum_kind": eeum_kind,
                             "parsed": parsed,
                             "transaction": tx,
                         }
@@ -1773,6 +1882,7 @@ class LedgerRequestHandler(BaseHTTPRequestHandler):
                         {
                             "filename": "text",
                             "status": "duplicate",
+                            "eeum_kind": eeum_kind,
                             "parsed": parsed,
                             "transaction": existing,
                         }
@@ -1784,6 +1894,7 @@ class LedgerRequestHandler(BaseHTTPRequestHandler):
                         {
                             "filename": "text",
                             "status": "ready",
+                            "eeum_kind": eeum_kind,
                             "parsed": parsed,
                             "transaction": None,
                         }
@@ -1804,6 +1915,8 @@ class LedgerRequestHandler(BaseHTTPRequestHandler):
                 "ok": True,
                 "auto_save": auto_save,
                 "detected_count": len(result_items),
+                "usage_count": usage_count,
+                "cash_count": cash_count,
                 "created_count": created_count,
                 "duplicate_count": duplicate_count,
                 "items": result_items,
