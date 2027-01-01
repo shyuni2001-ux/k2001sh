@@ -186,7 +186,7 @@ class TestAlwaysOnLiveServer(unittest.TestCase):
                         "merchant": "GS25 오프라인점",
                         "amount": 4500,
                         "card_company": "카카오뱅크",
-                        "category": "마트/편의점",
+                        "category": "식비",
                         "payment_method": "debit",
                         "tx_datetime": "2026-12-31T08:10:00",
                     },

@@ -26,17 +26,29 @@
   };
 
   const CATEGORY_COLORS = {
-    식비: "#3182F6",
-    "카페/간식": "#FF8A3D",
-    "교통/주유": "#20C997",
-    쇼핑: "#8B5CF6",
-    "마트/편의점": "#F59F00",
-    "의료/건강": "#F04452",
-    "문화/여가": "#EC4899",
-    "구독/통신": "#06B6D4",
-    "여행/숙박": "#6366F1",
-    "보험/금융": "#14B8A6",
-    기타: "#94A3B8"
+    식비: "#F97316",
+    "주거/통신": "#3B82F6",
+    구독: "#8B5CF6",
+    "교통/차량": "#06B6D4",
+    "쇼핑/생활": "#EC4899",
+    "의료/건강": "#10B981",
+    "여가/여행": "#F59E0B",
+    "보험/금융": "#6366F1",
+    "경조사/선물": "#E11D48",
+    기타: "#64748B"
+  };
+
+  const CATEGORY_DESCRIPTIONS = {
+    식비: "장보기(식재료·마트·편의점), 외식, 배달/포장, 카페/간식",
+    "주거/통신": "월세/대출이자, 관리비, 공과금(전기·가스·수도), 인터넷/휴대폰, 가전렌탈/주거시공",
+    구독: "OTT(유튜브·디즈니+ 등), 멤버십(쿠팡와우·스마일클럽), 클라우드/AI/SW, 음원",
+    "교통/차량": "대중교통, 택시/모빌리티, 주유, 주차/통행료(공영주차·공항주차 포함), 차량정비/세차/자동차보험",
+    "쇼핑/생활": "생필품(다이소·세탁·택배/박스·펫용품/미용), 온라인몰, 의류/잡화, 화장품/미용, 가전/가구/기기수리",
+    "의료/건강": "병원/의원/치과/약국, 동물병원, 영양제/건강식품, 헬스/필라테스, 건강검진",
+    "여가/여행": "문화생활(영화·도서·공연), 취미/게임/레저, 여행/항공/숙박/여권, 테마파크/모임",
+    "보험/금융": "월납 건강·실손·손해보험, 상조, 카드 부가서비스/금융수수료",
+    "경조사/선물": "경조사비(축의금·부조금), 선물/상품권/꽃, 세금/법원·행정수수료, 명절/기념일(가족·리마인드웨딩 촬영)",
+    기타: "업종 미특정 범용 PG/VAN/키오스크/가승인 및 확인 불가 가맹점"
   };
 
   const DEFAULT_CATEGORIES = Object.keys(CATEGORY_COLORS);
@@ -165,7 +177,7 @@
   }
 
   function getCategoryColor(cat) {
-    return CATEGORY_COLORS[cat] || "#94A3B8";
+    return CATEGORY_COLORS[cat] || "#64748B";
   }
 
   function pad2(n) {
@@ -1389,7 +1401,7 @@
     legendEl.innerHTML = valid
       .map(
         (cat, idx) => `
-          <div class="cat-legend-row" data-cat-idx="${idx}" data-cat-name="${escapeHtml(cat.category)}">
+          <div class="cat-legend-row" data-cat-idx="${idx}" data-cat-name="${escapeHtml(cat.category)}" title="${escapeHtml(CATEGORY_DESCRIPTIONS[cat.category] || "")}">
             <div class="cat-legend-left">
               <span class="cat-dot" style="background:${getCategoryColor(cat.category)}"></span>
               <span class="cat-name">${escapeHtml(cat.category)}</span>

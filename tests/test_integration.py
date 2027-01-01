@@ -219,7 +219,7 @@ class TestSMSWebhookAndSSE(LiveServerTestCase):
         self.assertEqual(tx1["amount"], 6500)
         self.assertEqual(tx1["raw_amount"], 6500)
         self.assertEqual(tx1["tx_type"], "approval")
-        self.assertEqual(tx1["category"], "카페/간식")
+        self.assertEqual(tx1["category"], "식비")
         self.assertEqual(tx1["accumulated_amount"], 342500)
         self.assertFalse(tx1["is_demo"])
 
@@ -258,7 +258,7 @@ class TestSMSWebhookAndSSE(LiveServerTestCase):
         self.assertEqual(res2["transaction"]["card_company"], "삼성카드")
         self.assertEqual(res2["transaction"]["amount"], 135900)
         self.assertEqual(res2["transaction"]["installment_months"], 3)
-        self.assertEqual(res2["transaction"]["category"], "쇼핑")
+        self.assertEqual(res2["transaction"]["category"], "쇼핑/생활")
 
         # 3. Form-urlencoded payload (KB cancellation)
         sms_kb_cancel = (
@@ -461,34 +461,34 @@ class TestAnalyticsSummaryMath(LiveServerTestCase):
         self.assertEqual(status, 200)
 
         # 2024 data (for 3-year yearly_totals)
-        self._add_tx(tx_datetime="2024-06-15T12:00:00", amount=400_000, merchant="이마트", category="마트/편의점")
+        self._add_tx(tx_datetime="2024-06-15T12:00:00", amount=400_000, merchant="이마트", category="식비")
 
         # 2025 data:
         # - 2025-10 (Q4): 150,000
         # - 2025-12 (Q4, YoY baseline for 2026-12): 200,000
         # - 2025 Q4 total = 350,000; 2025 yearly total = 350,000
-        self._add_tx(tx_datetime="2025-10-10T10:00:00", amount=150_000, merchant="쿠팡", category="쇼핑")
-        self._add_tx(tx_datetime="2025-12-05T10:00:00", amount=200_000, merchant="대한항공", category="여행/숙박")
+        self._add_tx(tx_datetime="2025-10-10T10:00:00", amount=150_000, merchant="쿠팡", category="쇼핑/생활")
+        self._add_tx(tx_datetime="2025-12-05T10:00:00", amount=200_000, merchant="대한항공", category="여가/여행")
 
         # 2026 Q3 (prev quarter baseline for 2026 Q4): 300,000
-        self._add_tx(tx_datetime="2026-08-20T18:00:00", amount=300_000, merchant="신라스테이", category="여행/숙박")
+        self._add_tx(tx_datetime="2026-08-20T18:00:00", amount=300_000, merchant="신라스테이", category="여가/여행")
 
         # 2026-10 (Q4): 100,000
-        self._add_tx(tx_datetime="2026-10-03T12:00:00", amount=100_000, merchant="이마트", card_company="현대카드", category="마트/편의점")
+        self._add_tx(tx_datetime="2026-10-03T12:00:00", amount=100_000, merchant="이마트", card_company="현대카드", category="식비")
 
         # 2026-11 (prev month baseline for 2026-12, also Q4):
         # Day 2: 80,000, Day 10: 120,000 -> Nov total = 200,000
-        self._add_tx(tx_datetime="2026-11-02T09:00:00", amount=80_000, merchant="쿠팡", card_company="삼성카드", category="쇼핑")
+        self._add_tx(tx_datetime="2026-11-02T09:00:00", amount=80_000, merchant="쿠팡", card_company="삼성카드", category="쇼핑/생활")
         self._add_tx(tx_datetime="2026-11-10T14:00:00", amount=120_000, merchant="배달의민족", card_company="신한카드", category="식비")
 
         # 2026-12 (selected month, Q4):
         # Day 1: approval 100,000 (신한카드, 식비, 배달의민족)
-        # Day 2: approval 200,000 (삼성카드, 쇼핑, 쿠팡)
-        # Day 2: cancel -50,000 (삼성카드, 쇼핑, 쿠팡)  <-- reduces total!
+        # Day 2: approval 200,000 (삼성카드, 쇼핑/생활, 쿠팡)
+        # Day 2: cancel -50,000 (삼성카드, 쇼핑/생활, 쿠팡)  <-- reduces total!
         # Dec net total = 250,000; approval count = 2; cancel_count = 1; cancel_total = 50,000
         self._add_tx(tx_datetime="2026-12-01T12:00:00", amount=100_000, merchant="배달의민족", card_company="신한카드", category="식비")
-        self._add_tx(tx_datetime="2026-12-02T15:00:00", amount=200_000, merchant="쿠팡", card_company="삼성카드", category="쇼핑")
-        self._add_tx(tx_datetime="2026-12-02T16:00:00", amount=50_000, merchant="쿠팡", card_company="삼성카드", category="쇼핑", tx_type="cancel")
+        self._add_tx(tx_datetime="2026-12-02T15:00:00", amount=200_000, merchant="쿠팡", card_company="삼성카드", category="쇼핑/생활")
+        self._add_tx(tx_datetime="2026-12-02T16:00:00", amount=50_000, merchant="쿠팡", card_company="삼성카드", category="쇼핑/생활", tx_type="cancel")
 
         status, _, summary = self.request_json("GET", "/api/analytics/summary?year=2026&month=12&quarter=4")
         self.assertEqual(status, 200)
@@ -586,7 +586,7 @@ class TestTransactionsCRUDAndDemoLifecycle(LiveServerTestCase):
                 "merchant": "스타벅스 강남점",
                 "amount": 6500,
                 "card_company": "신한카드",
-                "category": "카페/간식",
+                "category": "식비",
                 "installment_months": 0,
                 "tx_datetime": "2026-12-10T08:30:00",
                 "memo": "아이스 아메리카노",
@@ -602,7 +602,7 @@ class TestTransactionsCRUDAndDemoLifecycle(LiveServerTestCase):
                 "merchant": "무신사 스토어",
                 "amount": 120000,
                 "card_company": "현대카드",
-                "category": "쇼핑",
+                "category": "쇼핑/생활",
                 "installment_months": 3,
                 "tx_datetime": "2026-11-05T19:00:00",
                 "memo": "겨울 자켓",
@@ -629,7 +629,7 @@ class TestTransactionsCRUDAndDemoLifecycle(LiveServerTestCase):
         self.assertEqual(by_card["total"], 1)
         self.assertEqual(by_card["items"][0]["id"], tx2_id)
 
-        status, _, by_cat = self.request_json("GET", "/api/transactions?category=" + urllib.parse.quote("카페/간식"))
+        status, _, by_cat = self.request_json("GET", "/api/transactions?category=" + urllib.parse.quote("식비"))
         self.assertEqual(status, 200)
         self.assertEqual(by_cat["total"], 1)
 

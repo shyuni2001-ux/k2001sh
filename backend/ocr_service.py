@@ -201,7 +201,13 @@ def _normalize_gemini_transactions(
             payment_method = detect_payment_method(card_company, card_company)
 
         cat_raw = str(item.get("category") or "").strip()
-        category = cat_raw if cat_raw in valid_categories else classify_category(merchant)
+        if cat_raw in valid_categories:
+            category = cat_raw
+        else:
+            try:
+                category = classify_category(merchant, raw_amount)
+            except TypeError:
+                category = classify_category(merchant)
         tax_special_type = classify_tax_special_type(merchant, category)
 
         try:
@@ -267,23 +273,27 @@ def _extract_structured_via_gemini(
     if not clean_key:
         return None
 
+    from backend.sms_parser import CARD_COMPANIES, CATEGORIES
+
     model = (os.environ.get("GEMINI_OCR_MODEL") or "gemini-2.5-flash").strip()
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={clean_key}"
     resolved_mime = _guess_mime_type(filename, mime_type, image_bytes)
     b64_data = base64.b64encode(image_bytes).decode("ascii")
     today_iso = dt.date.today().isoformat()
+    card_enum = "|".join(CARD_COMPANIES)
+    cat_enum = "|".join(CATEGORIES)
 
     prompt = (
         f"오늘 날짜 기준({today_iso})으로 이 한국 카드 승인 문자 또는 카드사 앱 이용내역 스크린샷에서 "
         "모든 카드 결제/취소 내역을 빠짐없이 추출해 JSON으로 반환하세요.\n"
         "반드시 아래 JSON 스키마만 출력하세요:\n"
         '{"raw_text": "이미지의 원문 텍스트 전체", '
-        '"transactions": [{"card_company": "신한카드|삼성카드|현대카드|KB국민카드|우리카드|하나카드|롯데카드|NH농협카드|BC카드|카카오뱅크|토스뱅크|IBK기업은행|씨티카드|기타카드", '
+        f'"transactions": [{{"card_company": "{card_enum}", '
         '"payment_method": "credit|debit|cash_receipt", '
         '"merchant": "가맹점명", "amount": 6500, '
         '"tx_type": "approval|cancel", "installment_months": 0, '
         '"tx_datetime": "YYYY-MM-DDTHH:MM:SS", '
-        '"category": "식비|카페/간식|교통/주유|쇼핑|마트/편의점|의료/건강|문화/여가|구독/통신|여행/숙박|기타"}]}\n'
+        f'"category": "{cat_enum}"}}]}}\n'
         "주의: 카드앱 이용내역의 '-6,500원' 지출 표기는 취소가 아니라 approval(양수 6500)입니다. "
         "명시적으로 '취소/승인취소/결제취소/환불'일 때만 tx_type='cancel'로 하세요. 총합계/잔액/누적금액은 거래로 넣지 마세요."
     )

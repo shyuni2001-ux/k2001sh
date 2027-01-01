@@ -636,7 +636,7 @@ class TestRealPNGMultiTransactionOCRUpload(unittest.TestCase):
                                                 "tx_type": "approval",
                                                 "installment_months": 0,
                                                 "tx_datetime": "2026-12-31T09:15:00",
-                                                "category": "카페/간식",
+                                                "category": "식비",
                                             },
                                             {
                                                 "card_company": "카카오뱅크",
@@ -646,7 +646,7 @@ class TestRealPNGMultiTransactionOCRUpload(unittest.TestCase):
                                                 "tx_type": "approval",
                                                 "installment_months": 0,
                                                 "tx_datetime": "2026-12-31T08:00:00",
-                                                "category": "교통/주유",
+                                                "category": "교통/차량",
                                             },
                                             {
                                                 "card_company": "삼성카드",
@@ -656,7 +656,7 @@ class TestRealPNGMultiTransactionOCRUpload(unittest.TestCase):
                                                 "tx_type": "cancel",
                                                 "installment_months": 0,
                                                 "tx_datetime": "2026-12-31T14:00:00",
-                                                "category": "쇼핑",
+                                                "category": "쇼핑/생활",
                                             },
                                         ],
                                     },

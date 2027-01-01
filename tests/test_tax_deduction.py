@@ -237,8 +237,8 @@ class TestTaxPolicyStoreAndMigration(unittest.TestCase):
                 INSERT INTO transactions (
                     card_company, amount, raw_amount, merchant, category, tx_type, tx_datetime, is_demo, created_at
                 ) VALUES
-                    ('카카오뱅크', 50000, 50000, '티머니', '교통/주유', 'approval', '2026-05-01T08:00:00', 1, '2026-05-01T08:00:00'),
-                    ('신한카드', 35000, 35000, '교보문고', '문화/여가', 'approval', '2026-05-02T14:00:00', 1, '2026-05-02T14:00:00');
+                    ('카카오뱅크', 50000, 50000, '티머니', '교통/차량', 'approval', '2026-05-01T08:00:00', 1, '2026-05-01T08:00:00'),
+                    ('신한카드', 35000, 35000, '교보문고', '여가/여행', 'approval', '2026-05-02T14:00:00', 1, '2026-05-02T14:00:00');
                 """
             )
             conn.commit()
@@ -309,7 +309,7 @@ class TestTaxLiveServerAndSSE(unittest.TestCase):
                 "merchant": "쿠팡",
                 "amount": 20_000_000,
                 "card_company": "신한카드",
-                "category": "쇼핑",
+                "category": "쇼핑/생활",
                 "payment_method": "credit",
                 "tax_special_type": "none",
                 "tx_datetime": "2026-04-10T10:00:00",
@@ -463,7 +463,7 @@ class TestTaxLiveServerAndSSE(unittest.TestCase):
                 "merchant": "이마트",
                 "amount": 12_000_000,
                 "card_company": "신한카드",
-                "category": "마트/편의점",
+                "category": "식비",
                 "payment_method": "credit",
                 "tax_special_type": "none",
                 "tx_datetime": "2026-03-10T12:00:00",
@@ -476,7 +476,7 @@ class TestTaxLiveServerAndSSE(unittest.TestCase):
                 "merchant": "티머니",
                 "amount": 1_200_000,
                 "card_company": "카카오뱅크",
-                "category": "교통/주유",
+                "category": "교통/차량",
                 "payment_method": "debit",
                 "tax_special_type": "transit",
                 "tx_datetime": "2026-04-10T08:00:00",

@@ -10,15 +10,14 @@
 
   const DEFAULT_CATEGORIES = [
     "식비",
-    "카페/간식",
-    "교통/주유",
-    "쇼핑",
-    "마트/편의점",
+    "주거/통신",
+    "구독",
+    "교통/차량",
+    "쇼핑/생활",
     "의료/건강",
-    "문화/여가",
-    "구독/통신",
-    "여행/숙박",
+    "여가/여행",
     "보험/금융",
+    "경조사/선물",
     "기타"
   ];
 
@@ -755,18 +754,27 @@
     "15661000": "씨티카드"
   };
 
-  function classifyCategoryLocal(merchant) {
+  function classifyCategoryLocal(merchant, amount = null) {
     const m = String(merchant || "").toLowerCase();
-    if (/손해보험|화재보험|생명보험|현대해상|삼성화재|메리츠화재|교원라이프|axa\s*general\s*insurance/.test(m)) return "보험/금융";
-    if (/이니시스_취급수수료|vietjet|비엣젯|야놀자|여기어때|대한항공|아시아나|진에어|제주항공|호텔|리조트|에어비앤비|아고다/.test(m)) return "여행/숙박";
-    if (/스타벅스|투썸|메가커피|이디야|컴포즈|빽다방|할리스|카페|커피|파리바게뜨|뚜레쥬르|배스킨|설빙|공차/.test(m)) return "카페/간식";
-    if (/주식회사이학|이학갈비|배달의민족|배민|쿠팡이츠|요기요|맥도날드|버거킹|롯데리아|김밥|식당|치킨|피자|족발|국밥|초밥|삼겹살|라멘|돈까스|빈대떡|분식|한식/.test(m)) return "식비";
-    if (/티머니|교통|코레일|srt|지하철|버스|카카오t|택시|주유|칼텍스|sk에너지|에쓰오일|s-oil|하이패스|주차/.test(m)) return "교통/주유";
-    if (/gs25|cu|세븐일레븐|이마트24|이마트|홈플러스|롯데마트|트레이더스|코스트코|다이소|하나로마트|시장/.test(m)) return "마트/편의점";
-    if (/쿠팡|네이버|무신사|올리브영|g마켓|gmarket|지마켓|스마일페이|gsshop|gs\s*shop|11번가|십일번가|홈쇼핑|cj온스타일|롯데쇼핑|선물하기_카카오페이|카카오\(상품권\)|카카오_카카오페이|인터넷상거래|꽃물상|윈썸|엠포피|기프트펫|펫츠플레이트|건강한\s*펫|펫월드|펫글로비즈|옥션|ssg|마켓컬리|오늘의집|백화점|아울렛|유니클로|자라|에이블리/.test(m)) return "쇼핑";
-    if (/병원|의원|치과|약국|한의원|안과|피부과|내과|정형외과|헬스|필라테스|스포애니/.test(m)) return "의료/건강";
-    if (/cgv|롯데시네마|메가박스|교보문고|예스24|알라딘|영풍문고|인터파크|공연|박물관|미술관|노래방|pc방/.test(m)) return "문화/여가";
-    if (/넷플릭스|유튜브|스포티파이|애플|apple|멜론|웨이브|티빙|디즈니|skt|kt|lg유플러스|통신|구글/.test(m)) return "구독/통신";
+    const absAmt = amount !== null && amount !== undefined ? Math.abs(Math.round(Number(amount) || 0)) : null;
+
+    // Consensus amount_rules
+    if (absAmt !== null) {
+      if (absAmt >= 500000 && /현대해상화재보험|axa손해보험|메리츠화재/.test(m)) return "교통/차량";
+      if ((absAmt === 4990 || absAmt === 7890) && /쿠팡\(쿠페이\)/.test(m)) return "구독";
+    }
+
+    // Specific overrides before broader keywords (e.g. 파리바게트(길병원점) -> 식비, 코레일유통 -> 식비)
+    if (/파리바게뜨|파리바게트|써브웨이|코레일유통|스토리웨이/.test(m)) return "식비";
+    if (/선물하기_카카오페이|카카오선물|카카오\(상품권\)|꽃물상|꽃과당|베네치아스튜디오|법원행정처|대법원|공공기관_fiserv|공공기관_kpn|경조사|축의금|부조금/.test(m)) return "경조사/선물";
+    if (/관리비|도시가스|한국전력|수도요금|sk텔레콤|skt|케이티|\bkt\b|lg유플러스|lgu\+|통신요금|휴대폰요금|인터넷요금|쿠쿠홈시스|lg전자\s*(?:렌탈|구독료)|지오바스/.test(m)) return "주거/통신";
+    if (/넷플릭스|netflix|유튜브|youtube|디즈니|disney|티빙|웨이브|왓챠|스포티파이|멜론|지니뮤직|쿠팡와우|로켓와우|네이버플러스|스마일클럽|gamsgo|chatgpt|openai|claude|anthropic|adobe|어도비|apple\.com\/bill|icloud|구글원|google\s*one|노션|밀리의서재|리디셀렉트|oracle|자동결제/.test(m)) return "구독";
+    if (/손해보험|화재보험|생명보험|현대해상|삼성화재|db손해보험|메리츠화재|교원라이프|대명스테이션|axa\s*general\s*insurance|카드사용알림/.test(m)) return "보험/금융";
+    if (/이니시스_취급수수료|vietjet|비엣젯|parata\s*air|대한항공|아시아나|진에어|제주항공|야놀자|여기어때|호텔|리조트|엘케이매니지먼트|에어비앤비|아고다|면세점|여행|외교부|cgv|롯데시네마|메가박스|씨제이올리브네트웍스|교보문고|예스24|알라딘|영풍문고|인터파크|한국민속촌|조원관광진흥|캘리클럽|에버랜드|공연|박물관|미술관|스팀|닌텐도|넥슨/.test(m)) return "여가/여행";
+    if (/티머니|교통카드|후불교통|코레일|srt|지하철|버스|카카오t|우버|타다|grab|택시|주유|칼텍스|sk에너지|에쓰오일|s-oil|현대오일뱅크|서서울선학현대|하이패스|주차|인천국제공항공사|세외수입|강릉시청|공공서비스_모빌|플레이스월드|해명산업|정비|세차|소인카|오토오아시스|스피드메이트/.test(m)) return "교통/차량";
+    if (/병원|의원|치과|약국|한의원|클리닉|안과|피부과|내과|정형외과|건강검진|영양제|헬스|필라테스|요가|피트니스|수영장|스포애니|체육시설|동물병원/.test(m)) return "의료/건강";
+    if (/스타벅스|에스씨케이|투썸|메가커피|이디야|컴포즈|빽다방|할리스|카페|커피|뚜레쥬르|배스킨|설빙|공차|주식회사이학|이학갈비|쉐도우컴퍼니|죠죠|세교푸드|배달의민족|배민|쿠팡이츠|요기요|맥도날드|버거킹|롯데리아|김밥|식당|치킨|피자|족발|국밥|초밥|삼겹살|라멘|돈까스|빈대떡|분식|한식|gs25|cu|세븐일레븐|이마트24|이마트|홈플러스|롯데마트|트레이더스|코스트코|하나로마트|gs더프레시|마켓컬리|시장/.test(m)) return "식비";
+    if (/다이소|올리브영|우정사업본부|우체국|남영판지|세탁|쿠팡|네이버|g마켓|gmarket|지마켓|스마일페이|gsshop|gs\s*shop|11번가|십일번가|홈쇼핑|쇼핑엔티|cj온스타일|롯데쇼핑|백화점|아울렛|서부티엔디|인터넷상거래|카카오_카카오페이|무신사|유니클로|자라|에이블리|윈썸|비알케이컴퍼니|솔드아웃|미용실|강아지왈츠|이케아|한샘|오늘의집|버킷플레이스|모던하우스|엠에이치앤코|애플스토어|앙츠|삼성전자서비스|엠포피|쿠쿠\s*연수점|기프트펫|펫츠플레이트|건강한\s*펫|펫월드|펫글로비즈|니즈더펫|오앤권|디팡|브릿지앤컴퍼니|빛돌커뮤니케이션|옥션|ssg/.test(m)) return "쇼핑/생활";
     return "기타";
   }
 
@@ -924,7 +932,7 @@
       const cleaned = line
         .replace(/-?[\d,]+\s*원/g, "")
         .replace(/일시불|\d+개월\S*/g, "")
-        .replace(/(?:신한|삼성|현대|KB국민|국민|우리|하나|롯데|NH농협|농협|BC|카카오뱅크|토스뱅크|IBK|씨티)(?:카드|체크)?(?:\([0-9*]+\))?/gi, "")
+        .replace(/(?:신한|삼성(?!전자|화재)|현대(?!해상|오일|백화점|홈쇼핑)|KB국민|국민|우리(?!홈쇼핑)|하나(?!로)|롯데(?!마트|시네마|홈쇼핑|쇼핑|리아)|NH농협|농협|BC|카카오뱅크|토스뱅크|IBK|씨티)(?:카드|체크)?(?:\([0-9*]+\))?/gi, "")
         .replace(/승인취소|승인|취소|국세청|현금영수증/g, "")
         .replace(/\d{1,2}[./-]\d{1,2}\s+\d{1,2}:\d{2}/g, "")
         .trim();
@@ -935,7 +943,7 @@
     }
     if (!merchant) merchant = "카드 가맹점";
 
-    const category = classifyCategoryLocal(merchant);
+    const category = classifyCategoryLocal(merchant, rawAmount);
     const paymentMethod = detectPaymentMethodLocal(raw, cardCompany);
     const taxSpecial = classifyTaxSpecialLocal(merchant);
     const dedupHash = simpleHash(`${cardCompany}|${rawAmount}|${txType}|${merchant}|${txDatetime.slice(0, 16)}`);
@@ -1442,7 +1450,7 @@
       raw_amount: rawAmt,
       currency: payload.currency || "KRW",
       merchant: String(payload.merchant || "").trim() || "가맹점",
-      category: payload.category || classifyCategoryLocal(payload.merchant),
+      category: payload.category || classifyCategoryLocal(payload.merchant, rawAmt),
       tx_type: txType,
       installment_months: Number(payload.installment_months || 0),
       accumulated_amount: payload.accumulated_amount || null,

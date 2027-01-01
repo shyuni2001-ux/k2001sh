@@ -77,7 +77,7 @@ class TestMajorIssuers(unittest.TestCase):
         self.assertEqual(res["raw_amount"], 15800)
         self.assertEqual(res["currency"], "KRW")
         self.assertEqual(res["merchant"], "스타벅스코리아")
-        self.assertEqual(res["category"], "카페/간식")
+        self.assertEqual(res["category"], "식비")
         self.assertEqual(res["tx_type"], "approval")
         self.assertEqual(res["installment_months"], 0)
         self.assertEqual(res["accumulated_amount"], 342500)
@@ -113,7 +113,7 @@ class TestMajorIssuers(unittest.TestCase):
         self.assertEqual(res["card_last4"], "5*6*")
         self.assertEqual(res["amount"], 45900)
         self.assertEqual(res["merchant"], "쿠팡(주)")
-        self.assertEqual(res["category"], "쇼핑")
+        self.assertEqual(res["category"], "쇼핑/생활")
         self.assertEqual(res["installment_months"], 3)
         self.assertEqual(res["accumulated_amount"], 1234567)
 
@@ -133,7 +133,7 @@ class TestMajorIssuers(unittest.TestCase):
         self.assertEqual(res["card_last4"], "5678")
         self.assertEqual(res["amount"], 32000)
         self.assertEqual(res["merchant"], "올리브영 강남점")
-        self.assertEqual(res["category"], "쇼핑")
+        self.assertEqual(res["category"], "쇼핑/생활")
         self.assertEqual(res["accumulated_amount"], 520000)
 
     def test_05_hyundai_zero_padded_installment(self) -> None:
@@ -151,7 +151,7 @@ class TestMajorIssuers(unittest.TestCase):
         self.assertEqual(res["amount"], 120000)
         self.assertEqual(res["installment_months"], 3)
         self.assertEqual(res["merchant"], "무신사스토어")
-        self.assertEqual(res["category"], "쇼핑")
+        self.assertEqual(res["category"], "쇼핑/생활")
         self.assertEqual(res["accumulated_amount"], 602000)
 
     def test_06_kb_kookmin_multiline(self) -> None:
@@ -171,7 +171,7 @@ class TestMajorIssuers(unittest.TestCase):
         self.assertEqual(res["card_company"], "KB국민카드")
         self.assertEqual(res["amount"], 4500)
         self.assertEqual(res["merchant"], "투썸플레이스")
-        self.assertEqual(res["category"], "카페/간식")
+        self.assertEqual(res["category"], "식비")
         self.assertEqual(res["accumulated_amount"], 215400)
 
     def test_07_kb_check_card_with_last4(self) -> None:
@@ -191,7 +191,7 @@ class TestMajorIssuers(unittest.TestCase):
         self.assertEqual(res["card_last4"], "8901")
         self.assertEqual(res["amount"], 7200)
         self.assertEqual(res["merchant"], "CU서초점")
-        self.assertEqual(res["category"], "마트/편의점")
+        self.assertEqual(res["category"], "식비")
 
     def test_08_kb_compact_bracket(self) -> None:
         sms = "[Web발신]\n[KB]05/16 18:20 23,000원 이마트24 승인 홍*동"
@@ -201,7 +201,7 @@ class TestMajorIssuers(unittest.TestCase):
         self.assertEqual(res["card_company"], "KB국민카드")
         self.assertEqual(res["amount"], 23000)
         self.assertEqual(res["merchant"], "이마트24")
-        self.assertEqual(res["category"], "마트/편의점")
+        self.assertEqual(res["category"], "식비")
 
     def test_09_woori_card(self) -> None:
         sms = (
@@ -231,7 +231,7 @@ class TestMajorIssuers(unittest.TestCase):
         self.assertEqual(res["card_last4"], "2468")
         self.assertEqual(res["amount"], 35000)
         self.assertEqual(res["merchant"], "홈플러스")
-        self.assertEqual(res["category"], "마트/편의점")
+        self.assertEqual(res["category"], "식비")
         self.assertEqual(res["accumulated_amount"], 450000)
 
     def test_11_lotte_card(self) -> None:
@@ -250,7 +250,7 @@ class TestMajorIssuers(unittest.TestCase):
         self.assertEqual(res["card_last4"], "7788")
         self.assertEqual(res["amount"], 54000)
         self.assertEqual(res["merchant"], "코레일(철도)")
-        self.assertEqual(res["category"], "교통/주유")
+        self.assertEqual(res["category"], "교통/차량")
 
     def test_12_nh_nonghyup_card(self) -> None:
         sms = (
@@ -267,7 +267,7 @@ class TestMajorIssuers(unittest.TestCase):
         self.assertEqual(res["card_last4"], "3344")
         self.assertEqual(res["amount"], 9500)
         self.assertEqual(res["merchant"], "다이소강남점")
-        self.assertEqual(res["category"], "마트/편의점")
+        self.assertEqual(res["category"], "쇼핑/생활")
 
     def test_13_bc_card(self) -> None:
         sms = (
@@ -285,7 +285,7 @@ class TestMajorIssuers(unittest.TestCase):
         self.assertEqual(res["card_last4"], "9012")
         self.assertEqual(res["amount"], 65000)
         self.assertEqual(res["merchant"], "GS칼텍스 서초주유소")
-        self.assertEqual(res["category"], "교통/주유")
+        self.assertEqual(res["category"], "교통/차량")
 
     def test_14_kakaobank(self) -> None:
         sms = (
@@ -317,7 +317,7 @@ class TestMajorIssuers(unittest.TestCase):
         self.assertEqual(res["card_company"], "토스뱅크")
         self.assertEqual(res["amount"], 19800)
         self.assertEqual(res["merchant"], "네이버페이")
-        self.assertEqual(res["category"], "쇼핑")
+        self.assertEqual(res["category"], "쇼핑/생활")
 
     def test_16_ibk_bank(self) -> None:
         sms = (
@@ -335,7 +335,7 @@ class TestMajorIssuers(unittest.TestCase):
         self.assertEqual(res["card_last4"], "5566")
         self.assertEqual(res["amount"], 42000)
         self.assertEqual(res["merchant"], "이마트 역삼점")
-        self.assertEqual(res["category"], "마트/편의점")
+        self.assertEqual(res["category"], "식비")
 
     def test_17_citi_card(self) -> None:
         sms = (
@@ -363,7 +363,7 @@ class TestMajorIssuers(unittest.TestCase):
         self.assertEqual(res["card_company"], "기타카드")
         self.assertEqual(res["amount"], 6300)
         self.assertEqual(res["merchant"], "세븐일레븐")
-        self.assertEqual(res["category"], "마트/편의점")
+        self.assertEqual(res["category"], "식비")
 
 
 class TestSpecialCasesAndEdgeCases(unittest.TestCase):
@@ -382,7 +382,7 @@ class TestSpecialCasesAndEdgeCases(unittest.TestCase):
         self.assertTrue(res["parsed"])
         self.assertEqual(res["card_company"], "삼성카드")
         self.assertEqual(res["merchant"], "메가커피")
-        self.assertEqual(res["category"], "카페/간식")
+        self.assertEqual(res["category"], "식비")
 
     def test_21_cancel_keyword_approval_cancel(self) -> None:
         sms = (
@@ -446,14 +446,14 @@ class TestSpecialCasesAndEdgeCases(unittest.TestCase):
         sms2 = "[Web발신]\n현대카드 승인 2026.04.09 21:05:33 55,000원 야놀자"
         res2 = parse_card_sms(sms2, received_at="2026-05-20T12:00:00")
         self.assertEqual(res2["tx_datetime"], "2026-04-09T21:05:33")
-        self.assertEqual(res2["category"], "여행/숙박")
+        self.assertEqual(res2["category"], "여가/여행")
 
     def test_28_dot_md_date_format(self) -> None:
         sms = "[Web발신]\nKB국민카드승인 05.08 16:45 19,000원 메가박스"
         res = parse_card_sms(sms, received_at="2026-05-20T12:00:00")
         self.assertTrue(res["parsed"])
         self.assertEqual(res["tx_datetime"], "2026-05-08T16:45:00")
-        self.assertEqual(res["category"], "문화/여가")
+        self.assertEqual(res["category"], "여가/여행")
 
     def test_29_installment_variants(self) -> None:
         cases = [
@@ -496,14 +496,14 @@ class TestSpecialCasesAndEdgeCases(unittest.TestCase):
         self.assertEqual(res1["currency"], "USD")
         self.assertGreater(res1["amount"], 10000)
         self.assertEqual(res1["merchant"], "NETFLIX.COM")
-        self.assertEqual(res1["category"], "구독/통신")
+        self.assertEqual(res1["category"], "구독")
 
         sms_ko = "[Web발신]\n현대카드 해외승인 05/12 23:00 12.50달러 SPOTIFY"
         res2 = parse_card_sms(sms_ko, received_at="2026-05-20T12:00:00")
         self.assertTrue(res2["parsed"])
         self.assertEqual(res2["currency"], "USD")
         self.assertEqual(res2["amount"], res1["amount"])
-        self.assertEqual(res2["category"], "구독/통신")
+        self.assertEqual(res2["category"], "구독")
 
     def test_32_overseas_jpy_and_dual_krw(self) -> None:
         sms_jpy = "[Web발신]\n삼성카드 해외승인 05/13 18:00 JPY 1,500 STARBUCKS TOKYO"
@@ -511,14 +511,14 @@ class TestSpecialCasesAndEdgeCases(unittest.TestCase):
         self.assertTrue(res1["parsed"])
         self.assertEqual(res1["currency"], "JPY")
         self.assertGreater(res1["amount"], 10000)
-        self.assertEqual(res1["category"], "카페/간식")
+        self.assertEqual(res1["category"], "식비")
 
         sms_dual = "[Web발신]\nKB국민카드 해외승인 05/13 18:30 USD 12.50 (17,250원) APPLE.COM/BILL"
         res2 = parse_card_sms(sms_dual, received_at="2026-05-20T12:00:00")
         self.assertTrue(res2["parsed"])
         self.assertEqual(res2["currency"], "USD")
         self.assertEqual(res2["amount"], 17250)
-        self.assertEqual(res2["category"], "구독/통신")
+        self.assertEqual(res2["category"], "구독")
 
     def test_33_merchant_with_issuer_name_does_not_corrupt_company_or_merchant(self) -> None:
         cases = [
@@ -526,19 +526,19 @@ class TestSpecialCasesAndEdgeCases(unittest.TestCase):
                 "[Web발신]\nKB국민카드승인 홍*동 05/14 15:00 95,000원 일시불 현대백화점 판교점",
                 "KB국민카드",
                 "현대백화점 판교점",
-                "쇼핑",
+                "쇼핑/생활",
             ),
             (
                 "[Web발신]\n신한카드승인 홍*동(1234) 05/14 19:00 30,000원 일시불 롯데시네마 월드타워",
                 "신한카드",
                 "롯데시네마 월드타워",
-                "문화/여가",
+                "여가/여행",
             ),
             (
                 "[Web발신]\nNH농협카드승인 홍*동 05/14 11:00 41,000원 일시불 하나로마트 양재점",
                 "NH농협카드",
                 "하나로마트 양재점",
-                "마트/편의점",
+                "식비",
             ),
             (
                 "[Web발신]\n우리카드승인 홍*동 05/14 21:00 38,000원 일시불 포차 1943 강남점",
@@ -619,41 +619,49 @@ class TestCategoryClassificationAndSamples(unittest.TestCase):
             ("쿠팡이츠", "식비"),
             ("요기요", "식비"),
             ("롯데리아 강남점", "식비"),
-            ("스타벅스 역삼점", "카페/간식"),
-            ("투썸플레이스", "카페/간식"),
-            ("메가커피", "카페/간식"),
-            ("이디야커피", "카페/간식"),
-            ("카카오T 택시", "교통/주유"),
-            ("티머니 후불교통", "교통/주유"),
-            ("코레일 KTX", "교통/주유"),
-            ("GS칼텍스 주유소", "교통/주유"),
-            ("SK에너지 직영점", "교통/주유"),
-            ("올리브영", "쇼핑"),
-            ("쿠팡(주)", "쇼핑"),
-            ("네이버페이", "쇼핑"),
-            ("무신사", "쇼핑"),
-            ("지마켓", "쇼핑"),
-            ("11번가", "쇼핑"),
-            ("애플스토어 가로수길", "쇼핑"),
-            ("GS25 강남점", "마트/편의점"),
-            ("CU 서초점", "마트/편의점"),
-            ("세븐일레븐", "마트/편의점"),
-            ("이마트 성수점", "마트/편의점"),
-            ("홈플러스", "마트/편의점"),
-            ("다이소", "마트/편의점"),
+            ("스타벅스 역삼점", "식비"),
+            ("투썸플레이스", "식비"),
+            ("메가커피", "식비"),
+            ("이디야커피", "식비"),
+            ("GS25 강남점", "식비"),
+            ("CU 서초점", "식비"),
+            ("세븐일레븐", "식비"),
+            ("이마트 성수점", "식비"),
+            ("홈플러스", "식비"),
+            ("SK텔레콤", "주거/통신"),
+            ("아파트관리비", "주거/통신"),
+            ("쿠쿠홈시스", "주거/통신"),
+            ("LG전자 렌탈", "주거/통신"),
+            ("넷플릭스", "구독"),
+            ("유튜브 프리미엄", "구독"),
+            ("스포티파이", "구독"),
+            ("APPLE.COM/BILL", "구독"),
+            ("카카오T 택시", "교통/차량"),
+            ("티머니 후불교통", "교통/차량"),
+            ("코레일 KTX", "교통/차량"),
+            ("GS칼텍스 주유소", "교통/차량"),
+            ("SK에너지 직영점", "교통/차량"),
+            ("올리브영", "쇼핑/생활"),
+            ("쿠팡(주)", "쇼핑/생활"),
+            ("네이버페이", "쇼핑/생활"),
+            ("무신사", "쇼핑/생활"),
+            ("지마켓", "쇼핑/생활"),
+            ("11번가", "쇼핑/생활"),
+            ("애플스토어 가로수길", "쇼핑/생활"),
+            ("다이소", "쇼핑/생활"),
             ("서울아산병원", "의료/건강"),
             ("온누리약국", "의료/건강"),
             ("바른치과의원", "의료/건강"),
-            ("CGV용산", "문화/여가"),
-            ("롯데시네마", "문화/여가"),
-            ("네이버웹툰", "문화/여가"),
-            ("넷플릭스", "구독/통신"),
-            ("유튜브 프리미엄", "구독/통신"),
-            ("스포티파이", "구독/통신"),
-            ("APPLE.COM/BILL", "구독/통신"),
-            ("야놀자", "여행/숙박"),
-            ("여기어때", "여행/숙박"),
-            ("대한항공", "여행/숙박"),
+            ("CGV용산", "여가/여행"),
+            ("롯데시네마", "여가/여행"),
+            ("네이버웹툰", "여가/여행"),
+            ("야놀자", "여가/여행"),
+            ("여기어때", "여가/여행"),
+            ("대한항공", "여가/여행"),
+            ("한화손해보험", "보험/금융"),
+            ("(주)교원라이프", "보험/금융"),
+            ("선물하기_카카오페이", "경조사/선물"),
+            ("꽃물상", "경조사/선물"),
             ("SECURITY CONSULTING", "기타"),  # Must NOT false-match 'CU'
             ("미확인 가맹점", "기타"),
             ("", "기타"),
@@ -745,12 +753,12 @@ class TestYearEndTaxDeductionParsing(unittest.TestCase):
             "공항철도",
         ):
             self.assertEqual(
-                classify_tax_special_type(merchant, "교통/주유"),
+                classify_tax_special_type(merchant, "교통/차량"),
                 "transit",
                 f"Expected transit for {merchant!r}",
             )
 
-        # Explicitly NOT transit: taxi, gas stations, highway tolls, parking, flights
+        # Explicitly NOT transit: taxi, gas stations, highway tolls, parking, flights, station convenience store
         for merchant in (
             "카카오T 택시",
             "카카오택시",
@@ -763,10 +771,11 @@ class TestYearEndTaxDeductionParsing(unittest.TestCase):
             "하이패스 통행료",
             "한국도로공사",
             "코레일 주차장",
+            "코레일유통 스토리웨이",
             "대한항공",
         ):
             self.assertEqual(
-                classify_tax_special_type(merchant, "교통/주유"),
+                classify_tax_special_type(merchant, "교통/차량"),
                 "none",
                 f"Expected none (not transit) for {merchant!r}",
             )
@@ -846,7 +855,7 @@ class TestYearEndTaxDeductionParsing(unittest.TestCase):
         self.assertTrue(res_transit["parsed"])
         self.assertEqual(res_transit["payment_method"], "debit")
         self.assertEqual(res_transit["tax_special_type"], "transit")
-        self.assertEqual(res_transit["category"], "교통/주유")
+        self.assertEqual(res_transit["category"], "교통/차량")
 
         # 3. Credit card on culture (bookstore / cinema / gym)
         sms_culture = (
@@ -1466,166 +1475,253 @@ class TestCardAppMultiLineOcrUpgrades(unittest.TestCase):
 
 
 class TestConsensusCategoryClassification(unittest.TestCase):
-    def test_71_categories_list_includes_insurance_finance_before_other(self) -> None:
+    def test_71_categories_list_matches_modern_ten_category_taxonomy(self) -> None:
         self.assertEqual(
             CATEGORIES,
             [
                 "식비",
-                "카페/간식",
-                "교통/주유",
-                "쇼핑",
-                "마트/편의점",
+                "주거/통신",
+                "구독",
+                "교통/차량",
+                "쇼핑/생활",
                 "의료/건강",
-                "문화/여가",
-                "구독/통신",
-                "여행/숙박",
+                "여가/여행",
                 "보험/금융",
+                "경조사/선물",
                 "기타",
             ],
         )
-        self.assertEqual(len(CATEGORIES), 11)
+        self.assertEqual(len(CATEGORIES), 10)
 
-    def test_72_all_39_reclassified_consensus_merchants(self) -> None:
-        reclassified_cases = [
-            # 보험/금융 (10 merchants)
-            ("(주)케이비손해보험", "보험/금융"),
-            ("한화손해보험", "보험/금융"),
-            ("한화손해보험(주)", "보험/금융"),
-            ("악사손해보험(주)", "보험/금융"),
-            ("(주)KB손해보험 (우리 일반)", "보험/금융"),
-            ("(주)교원라이프", "보험/금융"),
-            ("(주)KB손해보험 (우리 수기)", "보험/금융"),
-            ("악사손해보험(주)(AXA GENERAL INSURANCE CO, . LTD)", "보험/금융"),
-            ("현대해상화재보험(주)", "보험/금융"),
-            ("AXA손해보험", "보험/금융"),
-            # 쇼핑 (26 merchants)
-            ("G마켓", "쇼핑"),
-            ("꽃물상", "쇼핑"),
-            ("인터넷상거래", "쇼핑"),
-            ("GSSHOP", "쇼핑"),
-            ("스마일페이", "쇼핑"),
-            ("스마일페이_G마켓", "쇼핑"),
-            ("GS SHOP", "쇼핑"),
-            ("11번가-SK pay", "쇼핑"),
-            ("인터넷상거래_3", "쇼핑"),
-            ("네이버페이", "쇼핑"),
-            ("인터넷상거래_4", "쇼핑"),
-            ("선물하기_카카오페이", "쇼핑"),
-            ("윈썸", "쇼핑"),
-            ("(주)공영홈쇼핑", "쇼핑"),
-            ("(주)롯데홈쇼핑", "쇼핑"),
-            ("기프트펫", "쇼핑"),
-            ("롯데쇼핑(주)", "쇼핑"),
-            ("십일번가 주식회사", "쇼핑"),
-            ("(주)엠포피", "쇼핑"),
-            ("카카오(상품권)_다날", "쇼핑"),
-            ("카카오_카카오페이", "쇼핑"),
-            ("(주)우리홈쇼핑", "쇼핑"),
-            ("주식회사 펫츠플레이트", "쇼핑"),
-            ("건강한 펫", "쇼핑"),
-            ("주식회사펫월드", "쇼핑"),
-            ("펫글로비즈", "쇼핑"),
-            # 여행/숙박 (2 merchants)
-            ("VIETJET WEBSITE", "여행/숙박"),
-            ("이니시스_취급수수료", "여행/숙박"),
-            # 식비 (1 merchant)
+    def test_72_consensus_merchants_across_all_ten_categories(self) -> None:
+        cases = [
+            # 식비 (장보기/외식/배달/카페/병원내 식음료/역사내 편의점)
+            ("(주)이마트 연수점", "식비"),
+            ("GS THE FRESH 송도센트럴시티점", "식비"),
+            ("코레일유통 스토리웨이", "식비"),
+            ("파리바게트(길병원점)", "식비"),
+            ("(주)써브웨이인천길병원점", "식비"),
+            ("(주)케이에프씨코리아 KFC에버랜드", "식비"),
             ("주식회사이학", "식비"),
-        ]
-        self.assertEqual(len(reclassified_cases), 39)
-        for merchant, expected in reclassified_cases:
-            self.assertEqual(
-                classify_category(merchant),
-                expected,
-                f"Consensus mismatch for {merchant!r}: expected {expected!r}",
-            )
-
-    def test_73_all_21_kept_other_consensus_merchants_stay_other(self) -> None:
-        kept_other_merchants = [
-            "NICE결제대행",
-            "KCP-결제",
-            "KCP결제",
-            "섹타나인_코페이_비인증_일반",
-            "KIOSK_나이스_3",
-            "kcp.co.kr",
-            "(PG)이니시스",
-            "와보라",
-            "이니시스",
-            "GOOGLE *TEMPORARY HOLD",
-            "결제대행KSNET",
-            "NICEP_결제대행1",
-            "아람드리",
-            "인피니소프트_중소3",
-            "제이제이인터내셔널",
-            "결제대행_KSNET",
-            "카카오페이",
-            "NICE결제대행_구인증",
-            "이니시스_ARS",
-            "현장결제(PG)_1",
-            "(주)남영판지",
-        ]
-        self.assertEqual(len(kept_other_merchants), 21)
-        for merchant in kept_other_merchants:
-            self.assertEqual(
-                classify_category(merchant),
-                "기타",
-                f"Expected '기타' for {merchant!r}",
-            )
-
-    def test_74_additional_insurance_and_home_shopping_keywords(self) -> None:
-        for merchant, expected in (
-            ("삼성화재 다이렉트", "보험/금융"),
-            ("DB손해보험", "보험/금융"),
-            ("메리츠화재", "보험/금융"),
-            ("삼성생명보험", "보험/금융"),
-            ("현대홈쇼핑", "쇼핑"),
-            ("CJ온스타일", "쇼핑"),
-            ("비엣젯항공", "여행/숙박"),
             ("이학갈비 송도점", "식비"),
-        ):
-            self.assertEqual(classify_category(merchant), expected, merchant)
-
-    def test_75_2022_consensus_reclassified_and_kept_other_merchants(self) -> None:
-        reclassified_2022 = [
-            ("(주)대명스테이션", "보험/금융"),
-            ("㈜대명스테이션", "보험/금융"),
-            ("조원관광진흥(주)", "문화/여가"),
-            ("한국민속촌", "문화/여가"),
-            ("쇼핑엔티(홈쇼핑)_NICE", "쇼핑"),
-            ("꽃물상", "쇼핑"),
-            ("(주) 니즈더펫", "쇼핑"),
-            ("주식회사 오앤권", "쇼핑"),
-            ("오앤권", "쇼핑"),
-            ("(주)에스씨케이 컴퍼니", "카페/간식"),
-            ("에스씨케이컴퍼니", "카페/간식"),
+            ("주식회사 쉐도우컴퍼니", "식비"),
+            ("죠죠", "식비"),
             ("(주)세교푸드시스템", "식비"),
+            ("(주)에스씨케이 컴퍼니", "식비"),
+            # 주거/통신
+            ("아파트관리비", "주거/통신"),
+            ("도시가스", "주거/통신"),
+            ("한국전력", "주거/통신"),
+            ("수도요금", "주거/통신"),
+            ("SK텔레콤", "주거/통신"),
+            ("LG유플러스", "주거/통신"),
+            ("쿠쿠홈시스", "주거/통신"),
+            ("LG전자 렌탈", "주거/통신"),
+            ("LG전자 구독료", "주거/통신"),
+            ("(주)지오바스", "주거/통신"),
+            # 구독
+            ("넷플릭스", "구독"),
+            ("GOOGLE *YouTubePremium", "구독"),
+            ("Disney Plus", "구독"),
+            ("티빙", "구독"),
+            ("웨이브", "구독"),
+            ("왓챠", "구독"),
+            ("스포티파이", "구독"),
+            ("멜론", "구독"),
+            ("쿠팡와우", "구독"),
+            ("네이버플러스", "구독"),
+            ("스마일클럽", "구독"),
+            ("GamsGo", "구독"),
+            ("OpenAI ChatGPT", "구독"),
+            ("Claude Anthropic", "구독"),
+            ("Adobe Premiere Pro", "구독"),
+            ("Apple", "구독"),
+            ("ORACLE", "구독"),
+            # 교통/차량
+            ("티머니 후불교통", "교통/차량"),
+            ("02월지하철4건", "교통/차량"),
+            ("코레일(철도)", "교통/차량"),
+            ("Grab* A-7GAUK5NWWFRX", "교통/차량"),
+            ("서서울선학현대", "교통/차량"),
+            ("(주)소노인터내셔널 내린천(양양방향)주유소", "교통/차량"),
+            ("인천국제공항공사", "교통/차량"),
+            ("세외수입", "교통/차량"),
+            ("강릉시청", "교통/차량"),
+            ("공공서비스_모빌", "교통/차량"),
+            ("플레이스월드", "교통/차량"),
+            ("해명산업", "교통/차량"),
+            ("소인카", "교통/차량"),
+            ("오토오아시스", "교통/차량"),
+            ("스피드메이트", "교통/차량"),
+            # 쇼핑/생활
+            ("(주)아성다이소", "쇼핑/생활"),
+            ("CJ올리브영 라페스타점", "쇼핑/생활"),
+            ("우정사업본부", "쇼핑/생활"),
+            ("(주)남영판지", "쇼핑/생활"),
+            ("G마켓", "쇼핑/생활"),
+            ("스마일페이_G마켓", "쇼핑/생활"),
+            ("GSSHOP", "쇼핑/생활"),
+            ("GS SHOP", "쇼핑/생활"),
+            ("11번가-SK pay", "쇼핑/생활"),
+            ("십일번가 주식회사", "쇼핑/생활"),
+            ("(주)공영홈쇼핑", "쇼핑/생활"),
+            ("(주)롯데홈쇼핑", "쇼핑/생활"),
+            ("(주)우리홈쇼핑", "쇼핑/생활"),
+            ("현대홈쇼핑", "쇼핑/생활"),
+            ("CJ온스타일", "쇼핑/생활"),
+            ("쇼핑엔티(홈쇼핑)_NICE", "쇼핑/생활"),
+            ("롯데쇼핑(주)", "쇼핑/생활"),
+            ("서부티엔디", "쇼핑/생활"),
+            ("인터넷상거래_3", "쇼핑/생활"),
+            ("카카오_카카오페이", "쇼핑/생활"),
+            ("윈썸", "쇼핑/생활"),
+            ("비알케이컴퍼니", "쇼핑/생활"),
+            ("솔드아웃", "쇼핑/생활"),
+            ("강아지왈츠", "쇼핑/생활"),
+            ("이케아", "쇼핑/생활"),
+            ("한샘", "쇼핑/생활"),
+            ("오늘의집", "쇼핑/생활"),
+            ("버킷플레이스", "쇼핑/생활"),
+            ("모던하우스", "쇼핑/생활"),
+            ("엠에이치앤코", "쇼핑/생활"),
+            ("앙츠", "쇼핑/생활"),
+            ("삼성전자서비스", "쇼핑/생활"),
+            ("(주)엠포피", "쇼핑/생활"),
+            ("쿠쿠 연수점", "쇼핑/생활"),
+            ("기프트펫", "쇼핑/생활"),
+            ("주식회사 펫츠플레이트", "쇼핑/생활"),
+            ("건강한 펫", "쇼핑/생활"),
+            ("주식회사펫월드", "쇼핑/생활"),
+            ("펫글로비즈", "쇼핑/생활"),
+            ("(주) 니즈더펫", "쇼핑/생활"),
+            ("주식회사 오앤권", "쇼핑/생활"),
+            ("(주)디팡", "쇼핑/생활"),
+            ("브릿지앤컴퍼니", "쇼핑/생활"),
+            ("빛돌커뮤니케이션", "쇼핑/생활"),
+            ("(주)에이비씨마트코리아", "쇼핑/생활"),
+            # 의료/건강
+            ("(의료)길의료재단", "의료/건강"),
+            ("서울아산병원", "의료/건강"),
+            ("온누리약국", "의료/건강"),
+            ("스포애니 강남점", "의료/건강"),
+            ("행복동물병원", "의료/건강"),
+            # 여가/여행
+            ("CGV 송도타임스페이스", "여가/여행"),
+            ("씨제이올리브네트웍스", "여가/여행"),
+            ("(주)교보문고", "여가/여행"),
+            ("조원관광진흥(주)", "여가/여행"),
+            ("한국민속촌", "여가/여행"),
+            ("캘리클럽", "여가/여행"),
+            ("VIETJET WEBSITE", "여가/여행"),
+            ("PARATA AIR", "여가/여행"),
+            ("엘케이매니지먼트", "여가/여행"),
+            ("외교부", "여가/여행"),
+            ("이니시스_취급수수료", "여가/여행"),
+            # 보험/금융
+            ("(주)케이비손해보험", "보험/금융"),
+            ("한화손해보험(주)", "보험/금융"),
+            ("악사손해보험(주)(AXA GENERAL INSURANCE CO, . LTD)", "보험/금융"),
+            ("(주)교원라이프", "보험/금융"),
+            ("(주)대명스테이션", "보험/금융"),
+            ("01월카드사용알림서비스이용료", "보험/금융"),
+            # 경조사/선물
+            ("선물하기_카카오페이", "경조사/선물"),
+            ("카카오(상품권)_다날", "경조사/선물"),
+            ("꽃물상", "경조사/선물"),
+            ("꽃과당", "경조사/선물"),
+            ("베네치아스튜디오", "경조사/선물"),
+            ("법원행정처", "경조사/선물"),
+            ("(주)엘지씨엔에스_대법원전", "경조사/선물"),
+            ("공공기관_Fiserv", "경조사/선물"),
+            ("공공기관_KPN", "경조사/선물"),
+            # 기타 (generic PG/VAN/kiosk/temp hold)
+            ("NICE결제대행", "기타"),
+            ("KCP-결제", "기타"),
+            ("KCP결제", "기타"),
+            ("kcp.co.kr", "기타"),
+            ("(PG)이니시스", "기타"),
+            ("이니시스", "기타"),
+            ("이니시스_ARS", "기타"),
+            ("결제대행KSNET", "기타"),
+            ("결제대행_KSNET", "기타"),
+            ("(주)다우데이타", "기타"),
+            ("페이레터5", "기타"),
+            ("키오스크_1", "기타"),
+            ("KIOSK_나이스_3", "기타"),
+            ("GOOGLE *TEMPORARY HOLD", "기타"),
+            ("카카오페이", "기타"),
+            ("대표인증_3", "기타"),
+            ("인피니소프트_중소3", "기타"),
+            ("섹타나인_코페이_비인증_일반", "기타"),
+            ("현장결제(PG)_1", "기타"),
         ]
-        for merchant, expected in reclassified_2022:
+        for merchant, expected in cases:
             self.assertEqual(
                 classify_category(merchant),
                 expected,
-                f"2022 consensus mismatch for {merchant!r}: expected {expected!r}",
+                f"Taxonomy mismatch for {merchant!r}: expected {expected!r}",
             )
 
-        kept_other_2022 = [
-            "강아지왈츠",
-            "피에스씨  인천",
-            "(주)다우데이타",
-            "다우데이타",
-            "NICE결제대행",
-            "(PG)이니시스",
-            "GOOGLE *TEMPORARY HOLD",
-            "대표인증_3",
-            "이니시스_3",
-            "페이레터5",
-            "키오스크_1",
-            "공공기관_Fiserv",
-        ]
-        for merchant in kept_other_2022:
-            self.assertEqual(
-                classify_category(merchant),
-                "기타",
-                f"2022 kept-other mismatch for {merchant!r}",
-            )
+    def test_73_amount_rules_auto_insurance_and_coupang_wow(self) -> None:
+        # 1. Annual auto insurance (>= 500,000) -> 교통/차량; monthly (< 500,000) or None -> 보험/금융
+        for merchant in (
+            "현대해상화재보험(주)",
+            "AXA손해보험",
+            "메리츠화재해상보험_APP",
+        ):
+            self.assertEqual(classify_category(merchant, 1_270_000), "교통/차량")
+            self.assertEqual(classify_category(merchant, -500_000), "교통/차량")
+            self.assertEqual(classify_category(merchant, 15_780), "보험/금융")
+            self.assertEqual(classify_category(merchant, 499_999), "보험/금융")
+            self.assertEqual(classify_category(merchant), "보험/금융")
+
+        # 2. Coupang(쿠페이) Wow membership (4,990 / 7,890) -> 구독; other amounts -> 쇼핑/생활
+        self.assertEqual(classify_category("쿠팡(쿠페이)", 4990), "구독")
+        self.assertEqual(classify_category("쿠팡(쿠페이)", 7890), "구독")
+        self.assertEqual(classify_category("쿠팡(쿠페이)", -7890), "구독")
+        self.assertEqual(classify_category("쿠팡(쿠페이)", 45900), "쇼핑/생활")
+        self.assertEqual(classify_category("쿠팡(쿠페이)"), "쇼핑/생활")
+
+    def test_74_parse_card_sms_passes_amount_into_classify_category(self) -> None:
+        sms_auto_ins = (
+            "[Web발신]\n"
+            "신한카드승인 홍*동(1234) 11/12 10:15\n"
+            "1,224,040원 일시불\n"
+            "AXA손해보험"
+        )
+        res_auto = parse_card_sms(sms_auto_ins, received_at="2026-11-12T12:00:00")
+        self.assertTrue(res_auto["parsed"])
+        self.assertEqual(res_auto["category"], "교통/차량")
+
+        sms_monthly_ins = (
+            "[Web발신]\n"
+            "신한카드승인 홍*동(1234) 11/15 10:15\n"
+            "15,780원 일시불\n"
+            "AXA손해보험"
+        )
+        res_monthly = parse_card_sms(sms_monthly_ins, received_at="2026-11-15T12:00:00")
+        self.assertTrue(res_monthly["parsed"])
+        self.assertEqual(res_monthly["category"], "보험/금융")
+
+        sms_wow = (
+            "[Web발신]\n"
+            "신한카드승인 홍*동(1234) 12/19 08:00\n"
+            "7,890원 일시불\n"
+            "쿠팡(쿠페이)"
+        )
+        res_wow = parse_card_sms(sms_wow, received_at="2026-12-19T12:00:00")
+        self.assertTrue(res_wow["parsed"])
+        self.assertEqual(res_wow["category"], "구독")
+
+        sms_coupang_shop = (
+            "[Web발신]\n"
+            "신한카드승인 홍*동(1234) 12/19 14:00\n"
+            "34,500원 일시불\n"
+            "쿠팡(쿠페이)"
+        )
+        res_shop = parse_card_sms(sms_coupang_shop, received_at="2026-12-19T15:00:00")
+        self.assertTrue(res_shop["parsed"])
+        self.assertEqual(res_shop["category"], "쇼핑/생활")
 
 
 if __name__ == "__main__":
