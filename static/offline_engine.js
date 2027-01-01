@@ -35,6 +35,7 @@
     "토스뱅크",
     "IBK기업은행",
     "씨티카드",
+    "인천e음",
     "기타카드"
   ];
 
@@ -783,7 +784,8 @@
     if (/현금영수증/.test(t)) return "cash_receipt";
     if (/신용/.test(t)) return "credit";
     if (/(체크카드|직불|선불|(?<!체크인|체크아웃)체크(?!인|아웃))/.test(t)) return "debit";
-    if (cardCompany === "카카오뱅크" || cardCompany === "토스뱅크") return "debit";
+    if (cardCompany === "카카오뱅크" || cardCompany === "토스뱅크" || cardCompany === "인천e음") return "debit";
+    if (/인천e음|인천이음|이음카드|코나카드|코나아이|e음카드/i.test(t)) return "debit";
     return "credit";
   }
 
@@ -834,6 +836,7 @@
       dedup_hash: "",
       payment_method: detectPaymentMethodLocal(raw, ""),
       tax_special_type: "none",
+      memo: "",
       confidence: 0,
       error
     });
@@ -841,9 +844,13 @@
     if (!raw || /승인거절|한도초과|인증번호|OTP|광고|무료거부/i.test(raw)) {
       return baseFail("카드 승인 문자가 아닙니다.");
     }
+    if (/(?:자동충전|계좌충전|잔액충전|충전완료|캐시백\s*(?:적립|지급)|인센티브\s*지급)/.test(raw) && !/(?:결제|승인)/.test(raw)) {
+      return baseFail("충전·적립 안내 문자는 지출 내역에서 제외됩니다.");
+    }
 
     // Detect card issuer
     const issuerRules = [
+      [/인천e음|인천이음|이음카드|코나카드|코나아이|e음카드/i, "인천e음"],
       [/신한/, "신한카드"],
       [/삼성/, "삼성카드"],
       [/현대/, "현대카드"],
@@ -877,16 +884,38 @@
     if (accMatch) {
       accumulatedAmount = Number(accMatch[1].replace(/,/g, "")) || null;
     }
-    const strippedForAmt = raw.replace(/(?:누적|잔액)\s*[\d,]+\s*원/g, "");
+    const strippedForAmt = raw
+      .replace(/(?:누적|잔액)\s*[\d,]+\s*원/g, "")
+      .replace(/캐시백\s*(?:적립|지급)\s*[\d,]+\s*원/g, "")
+      .replace(/캐시백\s*[\d,]+\s*원\s*적립/g, "");
 
     const amtMatch = strippedForAmt.match(/(-?[\d,]+)\s*원/);
     if (!amtMatch) {
       return baseFail("결제 금액을 찾지 못했습니다.");
     }
     const signedRaw = Number(amtMatch[1].replace(/,/g, ""));
-    const rawAmount = Math.abs(signedRaw);
+    let rawAmount = Math.abs(signedRaw);
     if (!rawAmount || Number.isNaN(rawAmount)) {
       return baseFail("올바른 금액 형식이 아닙니다.");
+    }
+
+    let memo = "";
+    if (cardCompany === "인천e음") {
+      const prepaidMatch = raw.match(/충전금\s*([\d,]+)\s*원/);
+      const cbUseMatch = raw.match(/(?:캐시백\s*(?:사용|결제)|포인트\s*사용)\s*([\d,]+)\s*원/);
+      if (prepaidMatch) {
+        const prepaid = Number(prepaidMatch[1].replace(/,/g, "")) || 0;
+        if (prepaid > 0 && prepaid < rawAmount) {
+          memo = `인천e음 · 캐시백 ${(rawAmount - prepaid).toLocaleString("ko-KR")}원 차감 (총 ${rawAmount.toLocaleString("ko-KR")}원)`;
+          rawAmount = prepaid;
+        }
+      } else if (cbUseMatch) {
+        const cbUsed = Number(cbUseMatch[1].replace(/,/g, "")) || 0;
+        if (cbUsed > 0 && cbUsed < rawAmount) {
+          memo = `인천e음 · 캐시백 ${cbUsed.toLocaleString("ko-KR")}원 차감 (총 ${rawAmount.toLocaleString("ko-KR")}원)`;
+          rawAmount = rawAmount - cbUsed;
+        }
+      }
     }
 
     const isCancel = /취소/.test(raw) || signedRaw < 0;
@@ -966,6 +995,7 @@
       dedup_hash: dedupHash,
       payment_method: paymentMethod,
       tax_special_type: taxSpecial,
+      memo,
       confidence: 0.85,
       error: null
     };
@@ -1565,7 +1595,7 @@
       installment_months: parsed.installment_months,
       accumulated_amount: parsed.accumulated_amount,
       tx_datetime: parsed.tx_datetime,
-      memo: "",
+      memo: parsed.memo || "",
       raw_sms: parsed.raw_sms,
       sender: parsed.sender,
       payment_method: parsed.payment_method,

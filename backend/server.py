@@ -1135,7 +1135,7 @@ class LedgerRequestHandler(BaseHTTPRequestHandler):
             "installment_months": parsed.get("installment_months", 0),
             "accumulated_amount": parsed.get("accumulated_amount"),
             "tx_datetime": parsed["tx_datetime"],
-            "memo": "",
+            "memo": str(parsed.get("memo") or ""),
             "raw_sms": parsed.get("raw_sms", text),
             "sender": parsed.get("sender", sender),
             "dedup_hash": parsed.get("dedup_hash"),
@@ -1326,7 +1326,7 @@ class LedgerRequestHandler(BaseHTTPRequestHandler):
                         "installment_months": parsed.get("installment_months", 0),
                         "accumulated_amount": parsed.get("accumulated_amount"),
                         "tx_datetime": parsed["tx_datetime"],
-                        "memo": "",
+                        "memo": str(parsed.get("memo") or ""),
                         "raw_sms": parsed.get("raw_sms", ""),
                         "sender": parsed.get("sender", ""),
                         "dedup_hash": parsed.get("dedup_hash"),
@@ -1459,6 +1459,12 @@ class LedgerRequestHandler(BaseHTTPRequestHandler):
             ("기업", "IBK기업은행"),
             ("ibk", "IBK기업은행"),
             ("씨티", "씨티카드"),
+            ("인천e음", "인천e음"),
+            ("인천이음", "인천e음"),
+            ("이음카드", "인천e음"),
+            ("코나카드", "인천e음"),
+            ("코나아이", "인천e음"),
+            ("e음카드", "인천e음"),
             ("현금영수증", "기타카드"),
         ]
         date_full_re = re.compile(r"^(\d{4})[-./](\d{1,2})[-./](\d{1,2})(?:[T\s]+(\d{1,2}):(\d{2}))?$")
@@ -1481,6 +1487,20 @@ class LedgerRequestHandler(BaseHTTPRequestHandler):
         for raw_line in text.splitlines():
             line = raw_line.strip()
             if not line or line.startswith("#"):
+                continue
+            # Skip non-spending prepaid top-up / reward-only lines (e.g. 인천e음 계좌 자동충전/충전완료)
+            if any(
+                kw in line
+                for kw in (
+                    "충전완료",
+                    "자동충전",
+                    "계좌충전",
+                    "잔액충전",
+                    "캐시백 적립",
+                    "캐시백 지급",
+                    "인센티브 지급",
+                )
+            ) and not any(pk in line for pk in ("결제", "승인")):
                 continue
 
             # Determine delimiter (CSV / TSV / pipe / multi-space / space)
@@ -1699,7 +1719,7 @@ class LedgerRequestHandler(BaseHTTPRequestHandler):
                     "installment_months": parsed.get("installment_months", 0),
                     "accumulated_amount": parsed.get("accumulated_amount"),
                     "tx_datetime": parsed["tx_datetime"],
-                    "memo": "",
+                    "memo": str(parsed.get("memo") or ""),
                     "raw_sms": parsed.get("raw_sms", ""),
                     "sender": parsed.get("sender", ""),
                     "dedup_hash": parsed.get("dedup_hash"),
@@ -2320,7 +2340,7 @@ class LedgerRequestHandler(BaseHTTPRequestHandler):
                             "installment_months": parsed.get("installment_months", 0),
                             "accumulated_amount": parsed.get("accumulated_amount"),
                             "tx_datetime": parsed["tx_datetime"],
-                            "memo": "",
+                            "memo": str(parsed.get("memo") or ""),
                             "raw_sms": parsed.get("raw_sms", text),
                             "sender": parsed.get("sender", sender),
                             "dedup_hash": parsed.get("dedup_hash"),

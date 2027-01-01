@@ -739,6 +739,131 @@ class TestRealPNGMultiTransactionOCRUpload(unittest.TestCase):
             self.assertFalse(db2.get_meta_stats()["demo_mode"])
             db2.close()
 
+    def test_incheon_eum_parse_multi_gemini_memo_and_meta(self) -> None:
+        # 1) GET /api/meta includes "인천e음" in card_companies
+        st, _, meta = self.request_json("GET", "/api/meta")
+        self.assertEqual(st, 200)
+        self.assertIn("인천e음", meta["card_companies"])
+
+        # 2) POST /api/sms/parse-multi on realistic 인천e음 이용내역 Live Text dump
+        incheon_live_text = """인천e음 이용내역
+2026.12.28
+송도정육점
+14:22 · 결제완료
+-25,000원
+캐시백 사용 2,500원
+
+계좌 자동충전
+10:00 · 충전완료
++200,000원
+
+파리바게뜨 송도점
+09:15 · 결제완료
+-12,000원
+캐시백 적립 1,200원
+
+송도센트럴약국
+18:05 · 결제취소
+4,600원"""
+
+        st, _, res = self.request_json(
+            "POST",
+            "/api/sms/parse-multi",
+            json_body={"text": incheon_live_text, "auto_save": True},
+        )
+        self.assertEqual(st, 200)
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["detected_count"], 3, f"Expected 3 items (skipping top-up), got: {res}")
+        self.assertEqual(res["created_count"], 3)
+
+        txs_by_merch = {it["transaction"]["merchant"]: it["transaction"] for it in res["items"]}
+        self.assertIn("송도정육점", txs_by_merch)
+        self.assertIn("파리바게뜨 송도점", txs_by_merch)
+        self.assertIn("송도센트럴약국", txs_by_merch)
+        self.assertNotIn("계좌 자동충전", txs_by_merch)
+
+        # 송도정육점: 25,000 - 2,500 = 22,500원 debit + cashback memo persisted in DB!
+        butcher = txs_by_merch["송도정육점"]
+        self.assertEqual(butcher["card_company"], "인천e음")
+        self.assertEqual(butcher["payment_method"], "debit")
+        self.assertEqual(butcher["tx_type"], "approval")
+        self.assertEqual(butcher["amount"], 22500)
+        self.assertIn("2,500", butcher["memo"])
+
+        # 파리바게뜨 송도점: earned cashback ignored -> 12,000원 debit
+        bakery = txs_by_merch["파리바게뜨 송도점"]
+        self.assertEqual(bakery["card_company"], "인천e음")
+        self.assertEqual(bakery["payment_method"], "debit")
+        self.assertEqual(bakery["amount"], 12000)
+
+        # 송도센트럴약국: cancel -> -4,600원 debit
+        pharm = txs_by_merch["송도센트럴약국"]
+        self.assertEqual(pharm["card_company"], "인천e음")
+        self.assertEqual(pharm["payment_method"], "debit")
+        self.assertEqual(pharm["tx_type"], "cancel")
+        self.assertEqual(pharm["amount"], -4600)
+
+        # 3) Mocked Gemini Vision JSON with 인천e음 + memo persisted via POST /api/sms/ocr!
+        self.request_json("PATCH", "/api/settings", json_body={"gemini_api_key": "AIzaSy-incheon-test"})
+        fake_gem_resp = {
+            "candidates": [
+                {
+                    "content": {
+                        "parts": [
+                            {
+                                "text": json.dumps(
+                                    {
+                                        "raw_text": "인천e음 송도카페 15,000원 (충전금 13,500원, 캐시백 1,500원)",
+                                        "transactions": [
+                                            {
+                                                "card_company": "인천e음",
+                                                "payment_method": "debit",
+                                                "merchant": "송도카페",
+                                                "amount": 13500,
+                                                "tx_type": "approval",
+                                                "installment_months": 0,
+                                                "tx_datetime": "2026-12-29T15:30:00",
+                                                "category": "식비",
+                                                "memo": "인천e음 · 캐시백 1,500원 차감 (총 15,000원)",
+                                            }
+                                        ],
+                                    },
+                                    ensure_ascii=False,
+                                )
+                            }
+                        ]
+                    }
+                }
+            ]
+        }
+
+        class _FakeResp:
+            def read(self) -> bytes:
+                return json.dumps(fake_gem_resp, ensure_ascii=False).encode("utf-8")
+
+            def __enter__(self) -> "_FakeResp":
+                return self
+
+            def __exit__(self, *args: Any) -> None:
+                pass
+
+        b64 = "data:image/png;base64," + base64.b64encode(b"\x89PNG\r\n\x1a\nfakeimg").decode("ascii")
+        with mock.patch("backend.ocr_service.urllib.request.urlopen", return_value=_FakeResp()):
+            st, _, ocr_res = self.request_json(
+                "POST",
+                "/api/sms/ocr",
+                json_body={"auto_save": True, "data_base64": b64, "filename": "eum.png"},
+            )
+        self.assertEqual(st, 200)
+        self.assertTrue(ocr_res["ok"])
+        self.assertEqual(ocr_res["engine"], "gemini_vision")
+        self.assertEqual(ocr_res["created_count"], 1)
+        cafe_tx = ocr_res["items"][0]["transaction"]
+        self.assertEqual(cafe_tx["card_company"], "인천e음")
+        self.assertEqual(cafe_tx["payment_method"], "debit")
+        self.assertEqual(cafe_tx["amount"], 13500)
+        self.assertEqual(cafe_tx["memo"], "인천e음 · 캐시백 1,500원 차감 (총 15,000원)")
+
 
 if __name__ == "__main__":
     unittest.main()

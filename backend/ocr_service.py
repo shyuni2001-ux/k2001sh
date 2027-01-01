@@ -234,6 +234,7 @@ def _normalize_gemini_transactions(
         card_last4_raw = item.get("card_last4")
         card_last4 = str(card_last4_raw).strip() if card_last4_raw else None
         raw_sms = str(item.get("raw_line") or f"{card_company} {merchant} {signed_amount:,}원 {tx_datetime[:16]}")
+        memo = str(item.get("memo") or "").strip()
 
         results.append(
             {
@@ -249,6 +250,7 @@ def _normalize_gemini_transactions(
                 "installment_months": installment_months,
                 "accumulated_amount": None,
                 "tx_datetime": tx_datetime,
+                "memo": memo,
                 "raw_sms": raw_sms,
                 "sender": "",
                 "dedup_hash": dedup_hash,
@@ -293,9 +295,16 @@ def _extract_structured_via_gemini(
         '"merchant": "가맹점명", "amount": 6500, '
         '"tx_type": "approval|cancel", "installment_months": 0, '
         '"tx_datetime": "YYYY-MM-DDTHH:MM:SS", '
-        f'"category": "{cat_enum}"}}]}}\n'
-        "주의: 카드앱 이용내역의 '-6,500원' 지출 표기는 취소가 아니라 approval(양수 6500)입니다. "
-        "명시적으로 '취소/승인취소/결제취소/환불'일 때만 tx_type='cancel'로 하세요. 총합계/잔액/누적금액은 거래로 넣지 마세요."
+        f'"category": "{cat_enum}", '
+        '"memo": "캐시백 차감 등 비고(없으면 빈 문자열)"}]}\n'
+        "주의:\n"
+        "1. 카드앱 이용내역의 '-6,500원' 지출 표기는 취소가 아니라 approval(양수 6500)입니다. "
+        "명시적으로 '취소/승인취소/결제취소/환불'일 때만 tx_type='cancel'로 하세요. 총합계/잔액/누적금액은 거래로 넣지 마세요.\n"
+        "2. 인천e음(인천이음/이음카드/코나카드) 지역화폐 스크린샷 규칙:\n"
+        "   - card_company는 반드시 \"인천e음\", payment_method는 반드시 \"debit\"으로 설정하세요.\n"
+        "   - 지출이 아닌 충전/적립 단독 행(충전, 자동충전, 계좌충전, 잔액충전, 충전완료, 캐시백 적립/지급 단독 행)은 transactions에서 반드시 제외하세요.\n"
+        "   - 결제 내역에 '충전금' 결제액 또는 '캐시백 사용' 금액이 총액과 함께 표시된 경우, amount에는 반드시 실제 충전금 결제액(총액 - 캐시백 사용액)을 넣고 "
+        'memo에 예: "인천e음 · 캐시백 2,500원 차감 (총 25,000원)"처럼 간결히 기록하세요. (캐시백 적립액은 차감하지 마세요.)'
     )
     body = {
         "contents": [

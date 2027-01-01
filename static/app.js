@@ -22,7 +22,8 @@
     카카오뱅크: { color: "#FEE500", text: "#191F28", short: "카뱅" },
     토스뱅크: { color: "#0064FF", text: "#FFFFFF", short: "토스" },
     IBK기업은행: { color: "#0052A5", text: "#FFFFFF", short: "IBK" },
-    씨티카드: { color: "#003B70", text: "#FFFFFF", short: "씨티" }
+    씨티카드: { color: "#003B70", text: "#FFFFFF", short: "씨티" },
+    인천e음: { color: "#0EA5E9", text: "#FFFFFF", short: "e음" }
   };
 
   const CATEGORY_COLORS = {
@@ -1819,6 +1820,7 @@
                     <span>${escapeHtml(tx.card_company || "기타카드")}</span>
                     <span class="tx-badge ${pm.cls}">${escapeHtml(pm.short)}</span>
                     <span class="tabular">${escapeHtml(dtShort)}</span>
+                    ${tx.memo ? `<span>· ${escapeHtml(tx.memo)}</span>` : ""}
                   </div>
                 </div>
               </div>
@@ -1922,6 +1924,7 @@
           installment_months: p.installment_months || 0,
           accumulated_amount: p.accumulated_amount,
           tx_datetime: p.tx_datetime,
+          memo: p.memo || "",
           raw_sms: p.raw_sms || "",
           sender: p.sender || "",
           payment_method: p.payment_method || "credit",
@@ -2658,6 +2661,7 @@
           installment_months: p.installment_months || 0,
           accumulated_amount: p.accumulated_amount,
           tx_datetime: p.tx_datetime,
+          memo: p.memo || "",
           raw_sms: p.raw_sms || "",
           sender: p.sender || "",
           payment_method: p.payment_method || "credit",

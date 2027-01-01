@@ -39,6 +39,7 @@ CARD_COMPANIES: list[str] = [
     "토스뱅크",
     "IBK기업은행",
     "씨티카드",
+    "인천e음",
     "기타카드",
 ]
 
@@ -317,6 +318,31 @@ SAMPLE_SMS_LIST: list[dict[str, str]] = [
             "광장시장 빈대떡"
         ),
     },
+    {
+        "label": "인천e음 · 송도정육점 (캐시백 차감)",
+        "card_company": "인천e음",
+        "sender": "1811-8668",
+        "text": (
+            "[Web발신]\n"
+            "인천e음 결제완료\n"
+            "12/28 14:22\n"
+            "송도정육점\n"
+            "25,000원\n"
+            "캐시백 사용 2,500원"
+        ),
+    },
+    {
+        "label": "인천e음 · 송도센트럴약국 (결제취소)",
+        "card_company": "인천e음",
+        "sender": "1811-8668",
+        "text": (
+            "[Web발신]\n"
+            "인천e음 결제취소\n"
+            "12/28 18:05\n"
+            "송도센트럴약국\n"
+            "4,600원"
+        ),
+    },
 ]
 
 # Issuer detection rules: explicit issuer/card prefixes so merchant names like
@@ -414,6 +440,13 @@ _ISSUER_TEXT_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
         "씨티카드",
         re.compile(
             r"(?:씨티(?:카드|체크|은행|법인)|CITI(?:BANK|CARD)?|\[씨티\]|씨티\([0-9*]{4}\))",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "인천e음",
+        re.compile(
+            r"(?:인천\s*e음(?:카드)?|인천\s*이음(?:카드)?|이음카드|코나카드|코나아이|e음카드)",
             re.IGNORECASE,
         ),
     ),
@@ -582,6 +615,36 @@ _CARD_TX_SIGNAL_RE = re.compile(
 
 _BANK_TRANSFER_ONLY_RE = re.compile(
     r"(?:입금|출금|계좌이체|자동이체|송금|이체완료)"
+)
+
+# Non-spending local-currency / prepaid top-up & standalone reward rows (skip unless paired with payment)
+_TOPUP_OR_REWARD_ONLY_RE = re.compile(
+    r"(?:자동\s*충전|계좌\s*충전|잔액\s*충전|충전\s*완료|충전\s*취소|"
+    r"(?:^|[\s·•|])충전(?=$|[\s·•|\d])|"
+    r"캐시백\s*(?:적립|지급)|인센티브\s*지급)"
+)
+_MERCHANT_PAYMENT_SIGNAL_RE = re.compile(
+    r"(?:결제\s*완료|결제\s*취소|승인\s*취소|결제|승인)"
+)
+
+# Cashback earned (ignore), cashback used (deduct), and explicit prepaid amount (충전금)
+_CASHBACK_EARNED_RE = re.compile(
+    r"(?:캐시백[ \t]*\+?[ \t]*([\d,]+)[ \t]*원?[ \t]*(?:적립|지급)|"
+    r"(?:캐시백|인센티브)[ \t]*(?:적립|지급)[ \t]*[:.]?[ \t]*\+?[ \t]*([\d,]+)[ \t]*원?|"
+    r"(?:^|(?<=[\s·•|(]))(?:적립|인센티브)[ \t]*[:.]?[ \t]*\+?[ \t]*([\d,]+)[ \t]*원?)"
+)
+_PREPAID_PAID_RE = re.compile(
+    r"(?:결제[ \t]*)?충전금(?:[ \t]*(?:결제|사용))?[ \t]*[:.]?[ \t]*-?[ \t]*([\d,]+)[ \t]*원?"
+)
+_CASHBACK_USED_RE = re.compile(
+    r"(?:(?:캐시백|포인트)[ \t]*(?:사용|결제|차감)[ \t]*[:.]?[ \t]*-?[ \t]*([\d,]+)[ \t]*원?|"
+    r"(?:캐시백|포인트)[ \t]*-?[ \t]*([\d,]+)[ \t]*원?[ \t]*(?:사용|결제|차감))"
+)
+_BARE_CASHBACK_AMT_RE = re.compile(
+    r"캐시백[ \t]*[:.]?[ \t]*-?[ \t]*([\d,]+)[ \t]*원?"
+)
+_CASHBACK_OR_PREPAID_LINE_RE = re.compile(
+    r"^(?:[\(\[]?\s*(?:캐시백|포인트|인센티브|적립|충전금|결제충전금)\b.*)$"
 )
 
 _CANCEL_RE = re.compile(
@@ -1357,7 +1420,11 @@ _DEBIT_KEYWORD_RE = re.compile(
     r"(?:^|[\s\[\(])체크(?!인|아웃)(?=$|[\s\]\),0-9]))",
     re.IGNORECASE,
 )
-_DEBIT_DEFAULT_ISSUERS = frozenset({"카카오뱅크", "토스뱅크"})
+_DEBIT_DEFAULT_ISSUERS = frozenset({"카카오뱅크", "토스뱅크", "인천e음"})
+_INCHEON_EEUM_RE = re.compile(
+    r"(?:인천\s*e음(?:카드)?|인천\s*이음(?:카드)?|이음카드|코나카드|코나아이|e음카드)",
+    re.IGNORECASE,
+)
 
 # Tax special deduction classification (transit / culture / market)
 _TRANSIT_EXCLUDE_RE = re.compile(
@@ -1461,7 +1528,9 @@ def detect_payment_method(text: str, card_company: str = "") -> str:
     if _DEBIT_KEYWORD_RE.search(body):
         return "debit"
 
-    if issuer in _DEBIT_DEFAULT_ISSUERS and not _EXPLICIT_CREDIT_RE.search(body):
+    if (
+        issuer in _DEBIT_DEFAULT_ISSUERS or _INCHEON_EEUM_RE.search(body)
+    ) and not _EXPLICIT_CREDIT_RE.search(body):
         return "debit"
 
     return "credit"
@@ -1744,6 +1813,43 @@ def _extract_accumulated_and_strip(text: str) -> tuple[int | None, str]:
     return acc_amount, cleaned
 
 
+def _extract_cashback_and_strip(
+    text: str,
+) -> tuple[int | None, int | None, str]:
+    """Extract (prepaid_paid_amount, cashback_used_amount, cleaned_text).
+
+    Earned cashback phrases ('캐시백 적립 1,200원', '캐시백 1,200원 적립', '적립 1,200원')
+    are stripped without deducting from transaction spend.
+    """
+    cleaned = _CASHBACK_EARNED_RE.sub(" ", text)
+
+    prepaid_amt: int | None = None
+    pm = _PREPAID_PAID_RE.search(cleaned)
+    if pm:
+        digits = pm.group(1).replace(",", "")
+        if digits.isdigit():
+            prepaid_amt = int(digits)
+        cleaned = _PREPAID_PAID_RE.sub(" ", cleaned)
+
+    cashback_used: int | None = None
+    cm = _CASHBACK_USED_RE.search(cleaned)
+    if cm:
+        digits = (cm.group(1) or cm.group(2) or "").replace(",", "")
+        if digits.isdigit():
+            cashback_used = int(digits)
+        cleaned = _CASHBACK_USED_RE.sub(" ", cleaned)
+    elif prepaid_amt is not None:
+        # When explicit 충전금 is present alongside '캐시백 1,500원', treat that cashback as used
+        bm = _BARE_CASHBACK_AMT_RE.search(cleaned)
+        if bm:
+            digits = bm.group(1).replace(",", "")
+            if digits.isdigit():
+                cashback_used = int(digits)
+            cleaned = _BARE_CASHBACK_AMT_RE.sub(" ", cleaned)
+
+    return prepaid_amt, cashback_used, cleaned
+
+
 _BARE_COMMA_AMOUNT_RE = re.compile(
     r"(?<![가-힣A-Za-z0-9:/.\-])(-?[ \t]*)(\d{1,3}(?:,\d{3})+)(?![\d,A-Za-z가-힣%])"
 )
@@ -1845,7 +1951,11 @@ _BOILERPLATE_LINE_RE = re.compile(
 
 _HEADER_STRIP_PATTERNS: list[re.Pattern[str]] = [
     re.compile(
-        r"\[(?:Web발신|국외발신|국제발신|웹발신|국세청|KB|KB국민|신한|삼성|현대|우리|하나|롯데|NH|NH농협|BC|비씨|IBK|씨티|카카오뱅크|토스뱅크|승인|취소|현금영수증)\]",
+        r"\[(?:Web발신|국외발신|국제발신|웹발신|국세청|KB|KB국민|신한|삼성|현대|우리|하나|롯데|NH|NH농협|BC|비씨|IBK|씨티|카카오뱅크|토스뱅크|인천e음|인천이음|이음카드|코나카드|코나아이|승인|취소|현금영수증)\]",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"(?:인천\s*e음(?:카드)?|인천\s*이음(?:카드)?|이음카드|코나카드|코나아이|e음카드)(?:\s*\([0-9*]{4}\))?",
         re.IGNORECASE,
     ),
     re.compile(r"현금\s*영수증(?:\s*(?:승인|취소|발행|결제))?"),
@@ -1961,7 +2071,7 @@ def _extract_merchant(
         # Strip leftover isolated time like 14:23
         work = re.sub(r"(?<!\d)\d{1,2}:\d{2}(?::\d{2})?(?!\d)", " ", work)
         # Strip isolated single Korean status words left at edges
-        work = re.sub(r"(?:^|(?<=\s))(?:승인|취소|결제|사용|원|님|환불)(?=$|\s)", " ", work)
+        work = re.sub(r"(?:^|(?<=\s))(?:승인|취소|결제|사용|원|님|환불|총|총액|합계|총결제)(?=$|\s)", " ", work)
 
         work = _strip_merchant_edges(work)
         if not work:
@@ -2027,6 +2137,7 @@ def _fail_result(raw_sms: str, sender: str, error: str, tx_datetime: str = "") -
         "installment_months": 0,
         "accumulated_amount": None,
         "tx_datetime": tx_datetime,
+        "memo": "",
         "raw_sms": raw_sms,
         "sender": sender,
         "dedup_hash": "",
@@ -2087,22 +2198,63 @@ def _parse_single_card_sms(
             raw_sms, sender_clean, "계좌 입출금 알림으로 카드 결제 문자가 아닙니다.", default_iso
         )
 
+    # Reject standalone top-up / cashback-reward rows not paired with a merchant payment
+    if _TOPUP_OR_REWARD_ONLY_RE.search(normalized_text) and not _MERCHANT_PAYMENT_SIGNAL_RE.search(
+        normalized_text
+    ):
+        return _fail_result(
+            raw_sms, sender_clean, "충전/캐시백 적립 내역은 지출 거래가 아닙니다.", default_iso
+        )
+
     # Extract accumulated spending & strip balance/accumulated before amount parsing
     accumulated_amount, text_no_acc = _extract_accumulated_and_strip(normalized_text)
 
+    # Extract cashback earned (ignore), cashback used (deduct), and explicit 충전금
+    prepaid_amt, cashback_used, text_no_cb = _extract_cashback_and_strip(text_no_acc)
+
     # Extract transaction amount & currency
-    raw_amount, currency, is_neg_amount = _extract_amount_and_currency(
-        text_no_acc, allow_bare_comma=allow_bare_comma
+    total_amount, currency, is_neg_amount = _extract_amount_and_currency(
+        text_no_cb, allow_bare_comma=allow_bare_comma
     )
+
+    memo = ""
+    raw_amount: int | None = total_amount
+    label_prefix = "인천e음 · " if card_company == "인천e음" else ""
+    if prepaid_amt is not None and prepaid_amt > 0:
+        raw_amount = prepaid_amt
+        deducted = (
+            cashback_used
+            if cashback_used is not None and cashback_used > 0
+            else (
+                total_amount - prepaid_amt
+                if total_amount is not None and total_amount > prepaid_amt
+                else 0
+            )
+        )
+        if deducted > 0:
+            orig_total = (
+                total_amount
+                if total_amount is not None and total_amount > prepaid_amt
+                else prepaid_amt + deducted
+            )
+            memo = f"{label_prefix}캐시백 {deducted:,}원 차감 (총 {orig_total:,}원)"
+    elif (
+        cashback_used is not None
+        and total_amount is not None
+        and total_amount > cashback_used > 0
+    ):
+        raw_amount = total_amount - cashback_used
+        memo = f"{label_prefix}캐시백 {cashback_used:,}원 차감 (총 {total_amount:,}원)"
+
     if raw_amount is None or raw_amount <= 0:
         return _fail_result(
             raw_sms, sender_clean, "결제 금액을 찾을 수 없습니다.", default_iso
         )
 
     # Date & time (also handle time-only like "14:23" in usage rows using ref_dt's date)
-    tx_datetime, found_dt = _extract_datetime(text_no_acc, ref_dt)
+    tx_datetime, found_dt = _extract_datetime(text_no_cb, ref_dt)
     if not found_dt and allow_usage_row:
-        tm = re.search(r"(?<!\d)(\d{1,2}):(\d{2})(?::(\d{2}))?(?!\d)", text_no_acc)
+        tm = re.search(r"(?<!\d)(\d{1,2}):(\d{2})(?::(\d{2}))?(?!\d)", text_no_cb)
         if tm:
             hh, mm, ss = int(tm.group(1)), int(tm.group(2)), int(tm.group(3) or 0)
             if 0 <= hh <= 23 and 0 <= mm <= 59 and 0 <= ss <= 59:
@@ -2118,8 +2270,8 @@ def _parse_single_card_sms(
         )
 
     # Determine approval vs cancel:
-    # In card-app usage lists (Toss, Shinhan SOL, KB Pay, KakaoBank), normal spending is
-    # often displayed with a leading minus ("-12,500원"), whereas refunds/cancellations
+    # In card-app usage lists (Toss, Shinhan SOL, KB Pay, KakaoBank, 인천e음), normal spending
+    # is often displayed with a leading minus ("-12,500원"), whereas refunds/cancellations
     # explicitly say 취소/승인취소/결제취소/환불. Standard SMS keeps minus -> cancel.
     has_cancel_keyword = bool(_CANCEL_RE.search(normalized_text))
     if allow_usage_row:
@@ -2133,7 +2285,7 @@ def _parse_single_card_sms(
     card_last4 = _extract_card_last4(normalized_text)
 
     # Installment months
-    installment_months, found_installment = _extract_installment(text_no_acc)
+    installment_months, found_installment = _extract_installment(text_no_cb)
 
     # Merchant, auto-category, and tax deduction fields
     if explicit_merchant and explicit_merchant.strip():
@@ -2141,7 +2293,7 @@ def _parse_single_card_sms(
         found_merchant = True
     else:
         merchant, found_merchant = _extract_merchant(
-            text_no_acc, strip_bare_comma=allow_bare_comma
+            text_no_cb, strip_bare_comma=allow_bare_comma
         )
     category = classify_category(merchant, amount=raw_amount)
     payment_method = detect_payment_method(normalized_text, card_company)
@@ -2202,6 +2354,7 @@ def _parse_single_card_sms(
         "installment_months": installment_months,
         "accumulated_amount": accumulated_amount,
         "tx_datetime": tx_datetime,
+        "memo": memo,
         "raw_sms": raw_sms,
         "sender": sender_clean,
         "dedup_hash": dedup_hash,
@@ -2262,7 +2415,9 @@ _USAGE_SUMMARY_OR_UI_LINE_RE = re.compile(
 
 _USAGE_SUBTITLE_KEYWORDS_RE = re.compile(
     r"(?:일시불|\d{1,2}\s*개월|할부|무이자|승인|결제|취소|환불|정상매입|매입|국내|해외|"
+    r"충전\s*완료|충전|적립|지급|캐시백|충전금|"
     r"신한|삼성|현대|KB|국민|우리|하나|롯데|NH|농협|BC|비씨|카카오뱅크|토스뱅크|IBK|씨티|"
+    r"인천\s*e음|인천\s*이음|이음카드|코나카드|코나아이|"
     r"카드|체크|신용|직불|현금영수증)",
     re.IGNORECASE,
 )
@@ -2280,6 +2435,7 @@ _ISSUER_HEADER_LINE_PATTERNS: list[re.Pattern[str]] = [
         r"(?:NH농협|농협|NH)(?:카드|체크|채움|법인|\([0-9*]{4}\))|\[NH(?:농협)?\]|"
         r"(?:BC|비씨)(?:카드|체크|법인|\([0-9*]{4}\)|[0-9*]{4}|승인|취소)|"
         r"(?:카카오뱅크|\[카카오뱅크\]|토스뱅크|\[토스뱅크\]|토스카드)|"
+        r"(?:인천\s*e음(?:카드)?|인천\s*이음(?:카드)?|이음카드|코나카드|코나아이|e음카드)|"
         r"(?:IBK기업은행|IBK기업|IBK(?:카드|체크|\([0-9*]{4}\))|기업은행(?:카드|체크))|"
         r"(?:씨티(?:카드|체크|은행|\([0-9*]{4}\))|CITI(?:CARD|BANK)?))",
         re.IGNORECASE,
@@ -2297,7 +2453,17 @@ def _is_issuer_header_start(line: str) -> bool:
     return any(p.search(stripped) for p in _ISSUER_HEADER_LINE_PATTERNS)
 
 
+def _is_cashback_or_prepaid_detail_line(line: str) -> bool:
+    """Return True if line is a cashback/prepaid breakdown detail line attached to a payment."""
+    s = line.strip()
+    if not s:
+        return False
+    return bool(_CASHBACK_OR_PREPAID_LINE_RE.match(s))
+
+
 def _line_has_tx_amount(line: str, *, allow_bare_comma: bool = False) -> bool:
+    if _is_cashback_or_prepaid_detail_line(line):
+        return False
     _, cleaned = _extract_accumulated_and_strip(line)
     amt, _, _ = _extract_amount_and_currency(cleaned, allow_bare_comma=allow_bare_comma)
     return amt is not None and amt > 0
@@ -2336,6 +2502,8 @@ def _is_usage_subtitle_line(line: str) -> bool:
     s = line.strip()
     if not s:
         return False
+    if _is_cashback_or_prepaid_detail_line(s):
+        return True
     if _line_has_tx_amount(s, allow_bare_comma=True):
         return False
     # Standalone time like "14:23"

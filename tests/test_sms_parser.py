@@ -32,6 +32,7 @@ EXPECTED_RESULT_KEYS = {
     "installment_months",
     "accumulated_amount",
     "tx_datetime",
+    "memo",
     "raw_sms",
     "sender",
     "dedup_hash",
@@ -1722,6 +1723,174 @@ class TestConsensusCategoryClassification(unittest.TestCase):
         res_shop = parse_card_sms(sms_coupang_shop, received_at="2026-12-19T15:00:00")
         self.assertTrue(res_shop["parsed"])
         self.assertEqual(res_shop["category"], "쇼핑/생활")
+
+
+class TestIncheonEeumSupport(unittest.TestCase):
+    REF_TIME = "2026-12-28T20:00:00"
+
+    def test_75_incheon_eeum_in_card_companies_and_debit_detection(self) -> None:
+        self.assertIn("인천e음", CARD_COMPANIES)
+        self.assertEqual(CARD_COMPANIES[-2], "인천e음")
+        self.assertEqual(CARD_COMPANIES[-1], "기타카드")
+
+        for alias in (
+            "인천e음",
+            "인천이음",
+            "인천e음카드",
+            "인천이음카드",
+            "이음카드",
+            "코나카드",
+            "코나아이",
+            "e음카드",
+        ):
+            sms = f"[Web발신]\n{alias} 결제완료 12/28 12:30 15,000원 김밥천국 송도점"
+            res = parse_card_sms(sms, received_at=self.REF_TIME)
+            self.assertTrue(res["parsed"], f"Failed for alias {alias!r}")
+            self.assertEqual(res["card_company"], "인천e음", alias)
+            self.assertEqual(res["payment_method"], "debit", alias)
+            self.assertEqual(res["merchant"], "김밥천국 송도점", alias)
+            self.assertEqual(res["amount"], 15000, alias)
+
+        self.assertEqual(detect_payment_method("인천e음 결제 10,000원"), "debit")
+        self.assertEqual(detect_payment_method("결제 10,000원", "인천e음"), "debit")
+        self.assertEqual(detect_payment_method("인천e음 신용카드 승인 10,000원", "인천e음"), "credit")
+
+    def test_76_incheon_eeum_skips_topup_and_reward_only_messages(self) -> None:
+        non_spending_msgs = [
+            "[Web발신]\n인천e음 충전완료 200,000원 잔액 250,000원",
+            "[Web발신]\n인천e음 계좌 자동충전 +200,000원",
+            "[Web발신]\n인천이음 계좌충전 100,000원",
+            "[Web발신]\n코나카드 잔액충전 50,000원",
+            "[Web발신]\n인천e음 캐시백 적립 1,200원",
+            "[Web발신]\n인천e음 캐시백 지급 5,000원",
+            "[Web발신]\n인천e음 인센티브 지급 10,000원",
+        ]
+        for msg in non_spending_msgs:
+            res = parse_card_sms(msg, received_at=self.REF_TIME)
+            self.assertFalse(res["parsed"], f"Should skip non-spending msg: {msg!r}")
+
+    def test_77_incheon_eeum_cashback_earned_vs_used_and_prepaid_amount(self) -> None:
+        # 1. Earned cashback ignored (do NOT subtract)
+        sms_earned = (
+            "[Web발신]\n"
+            "인천e음 결제완료 12/28 09:15\n"
+            "파리바게뜨 송도점\n"
+            "12,000원\n"
+            "캐시백 1,200원 적립"
+        )
+        res_earned = parse_card_sms(sms_earned, received_at=self.REF_TIME)
+        self.assertTrue(res_earned["parsed"])
+        self.assertEqual(res_earned["card_company"], "인천e음")
+        self.assertEqual(res_earned["payment_method"], "debit")
+        self.assertEqual(res_earned["amount"], 12000)
+        self.assertEqual(res_earned["raw_amount"], 12000)
+        self.assertEqual(res_earned["memo"], "")
+
+        # 2. Cashback used deducted from total (25,000 - 2,500 = 22,500)
+        sms_used = (
+            "[Web발신]\n"
+            "인천e음 결제완료 12/28 14:22\n"
+            "송도정육점\n"
+            "25,000원\n"
+            "캐시백 사용 2,500원"
+        )
+        res_used = parse_card_sms(sms_used, received_at=self.REF_TIME)
+        self.assertTrue(res_used["parsed"])
+        self.assertEqual(res_used["amount"], 22500)
+        self.assertEqual(res_used["raw_amount"], 22500)
+        self.assertEqual(res_used["merchant"], "송도정육점")
+        self.assertEqual(res_used["memo"], "인천e음 · 캐시백 2,500원 차감 (총 25,000원)")
+
+        # 3. Explicit 충전금 13,500원 alongside total 15,000원 and 캐시백 1,500원
+        sms_prepaid = (
+            "[Web발신]\n"
+            "인천e음 결제승인 홍*동 12/28 13:10\n"
+            "총 15,000원 (충전금 13,500원, 캐시백 1,500원)\n"
+            "스타벅스 송도점"
+        )
+        res_prepaid = parse_card_sms(sms_prepaid, received_at=self.REF_TIME)
+        self.assertTrue(res_prepaid["parsed"])
+        self.assertEqual(res_prepaid["amount"], 13500)
+        self.assertEqual(res_prepaid["raw_amount"], 13500)
+        self.assertEqual(res_prepaid["merchant"], "스타벅스 송도점")
+        self.assertEqual(res_prepaid["memo"], "인천e음 · 캐시백 1,500원 차감 (총 15,000원)")
+
+        # 4. 포인트 사용 / 캐시백 결제 variants
+        sms_point = (
+            "[Web발신]\n"
+            "코나카드 결제 12/28 16:00\n"
+            "올리브영 송도점\n"
+            "20,000원\n"
+            "포인트 사용 3,000원"
+        )
+        res_point = parse_card_sms(sms_point, received_at=self.REF_TIME)
+        self.assertTrue(res_point["parsed"])
+        self.assertEqual(res_point["amount"], 17000)
+        self.assertEqual(res_point["memo"], "인천e음 · 캐시백 3,000원 차감 (총 20,000원)")
+
+    def test_78_incheon_eeum_multi_item_app_history_with_and_without_blank_lines(self) -> None:
+        history_with_blanks = (
+            "인천e음 이용내역\n"
+            "2026.12.28\n"
+            "송도정육점\n"
+            "14:22 · 결제완료\n"
+            "-25,000원\n"
+            "캐시백 사용 2,500원\n"
+            "\n"
+            "계좌 자동충전\n"
+            "10:00 · 충전완료\n"
+            "+200,000원\n"
+            "\n"
+            "파리바게뜨 송도점\n"
+            "09:15 · 결제완료\n"
+            "-12,000원\n"
+            "캐시백 적립 1,200원\n"
+            "\n"
+            "송도센트럴약국\n"
+            "18:05 · 결제취소\n"
+            "4,600원"
+        )
+        history_compact = "\n".join(
+            ln for ln in history_with_blanks.splitlines() if ln.strip()
+        )
+
+        for label, blob in (("with_blanks", history_with_blanks), ("compact", history_compact)):
+            items = parse_multi_card_sms(blob, received_at=self.REF_TIME)
+            self.assertEqual(len(items), 3, f"{label}: got {[x['merchant'] for x in items]}")
+
+            self.assertEqual(items[0]["card_company"], "인천e음")
+            self.assertEqual(items[0]["payment_method"], "debit")
+            self.assertEqual(items[0]["merchant"], "송도정육점")
+            self.assertEqual(items[0]["amount"], 22500)
+            self.assertEqual(items[0]["tx_type"], "approval")
+            self.assertEqual(items[0]["tx_datetime"], "2026-12-28T14:22:00")
+            self.assertEqual(items[0]["memo"], "인천e음 · 캐시백 2,500원 차감 (총 25,000원)")
+
+            self.assertEqual(items[1]["card_company"], "인천e음")
+            self.assertEqual(items[1]["payment_method"], "debit")
+            self.assertEqual(items[1]["merchant"], "파리바게뜨 송도점")
+            self.assertEqual(items[1]["amount"], 12000)
+            self.assertEqual(items[1]["tx_type"], "approval")
+            self.assertEqual(items[1]["tx_datetime"], "2026-12-28T09:15:00")
+            self.assertEqual(items[1]["memo"], "")
+
+            self.assertEqual(items[2]["card_company"], "인천e음")
+            self.assertEqual(items[2]["payment_method"], "debit")
+            self.assertEqual(items[2]["merchant"], "송도센트럴약국")
+            self.assertEqual(items[2]["amount"], -4600)
+            self.assertEqual(items[2]["tx_type"], "cancel")
+            self.assertEqual(items[2]["tx_datetime"], "2026-12-28T18:05:00")
+
+    def test_79_sample_sms_list_includes_incheon_eeum_approval_and_cancel(self) -> None:
+        eeum_samples = [s for s in SAMPLE_SMS_LIST if s["card_company"] == "인천e음"]
+        self.assertGreaterEqual(len(eeum_samples), 2)
+        parsed_samples = [
+            parse_card_sms(s["text"], sender=s["sender"], received_at=self.REF_TIME)
+            for s in eeum_samples
+        ]
+        self.assertTrue(all(p["parsed"] and p["payment_method"] == "debit" for p in parsed_samples))
+        self.assertTrue(any(p["tx_type"] == "approval" and p["memo"] for p in parsed_samples))
+        self.assertTrue(any(p["tx_type"] == "cancel" and p["amount"] < 0 for p in parsed_samples))
 
 
 if __name__ == "__main__":
