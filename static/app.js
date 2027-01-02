@@ -80,13 +80,26 @@
     summary: null,
     recentTx: [],
     txFilters: {
-      scopePeriod: true,
+      periodMode: "month", // month | range | all
+      year: now.getFullYear(),
+      month: now.getMonth() + 1,
+      dateFrom: `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-01`,
+      dateTo: `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`,
       card: "",
       category: "",
       paymentMethod: "",
       q: "",
       limit: 60,
       offset: 0
+    },
+    eeumDash: {
+      mode: "monthly", // monthly | quarterly | yearly
+      year: now.getFullYear(),
+      month: now.getMonth() + 1,
+      quarter: Math.floor(now.getMonth() / 3) + 1,
+      summary: null,
+      recentTx: [],
+      donutCtrl: null
     },
     txList: [],
     txTotal: 0,
@@ -118,9 +131,11 @@
     },
     selectedSampleIdx: -1,
     lastParsedPreview: null,
-    simSubTab: "bulk", // bulk | ocr | eeum | single
+    regSource: "card", // card | eeum
+    simSubTab: "bulk", // ocr | bulk | single
     bulk: {
-      items: []
+      items: [],
+      photoBusy: false
     },
     eeum: {
       items: [],
@@ -938,23 +953,89 @@
     renderDashboard();
   }
 
+  function renderTxPeriodControlsUI() {
+    const f = state.txFilters;
+    document.querySelectorAll("#tx-period-modes .tx-pm-btn").forEach((btn) => {
+      const active = btn.dataset.txPeriodMode === f.periodMode;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-selected", active ? "true" : "false");
+    });
+    const mCtrl = $("tx-month-controls");
+    const rCtrl = $("tx-range-controls");
+    if (mCtrl) mCtrl.classList.toggle("hidden", f.periodMode !== "month");
+    if (rCtrl) rCtrl.classList.toggle("hidden", f.periodMode !== "range");
+
+    const ymStr = `${f.year}-${pad2(f.month)}`;
+    const mInput = $("tx-month-input");
+    if (mInput && mInput.value !== ymStr) mInput.value = ymStr;
+    const isCurMonth = f.year === now.getFullYear() && f.month === now.getMonth() + 1;
+    const todayChip = $("tx-month-today");
+    if (todayChip) todayChip.classList.toggle("hidden", isCurMonth);
+
+    const dfInput = $("tx-date-from");
+    const dtInput = $("tx-date-to");
+    if (dfInput && dfInput.value !== f.dateFrom) dfInput.value = f.dateFrom || "";
+    if (dtInput && dtInput.value !== f.dateTo) dtInput.value = f.dateTo || "";
+  }
+
+  function stepTxMonth(delta) {
+    let m = state.txFilters.month + delta;
+    let y = state.txFilters.year;
+    if (m < 1) {
+      m = 12;
+      y -= 1;
+    } else if (m > 12) {
+      m = 1;
+      y += 1;
+    }
+    state.txFilters.year = y;
+    state.txFilters.month = m;
+    state.txFilters.periodMode = "month";
+    loadTransactions(false);
+  }
+
+  function applyTxRangePreset(preset) {
+    const end = new Date();
+    const start = new Date(end.getTime());
+    if (preset === "7d") {
+      start.setDate(start.getDate() - 6);
+    } else if (preset === "1m") {
+      start.setMonth(start.getMonth() - 1);
+      start.setDate(start.getDate() + 1);
+    } else if (preset === "3m") {
+      start.setMonth(start.getMonth() - 3);
+      start.setDate(start.getDate() + 1);
+    } else if (preset === "year") {
+      start.setMonth(0, 1);
+    }
+    state.txFilters.periodMode = "range";
+    state.txFilters.dateFrom = `${start.getFullYear()}-${pad2(start.getMonth() + 1)}-${pad2(start.getDate())}`;
+    state.txFilters.dateTo = `${end.getFullYear()}-${pad2(end.getMonth() + 1)}-${pad2(end.getDate())}`;
+    loadTransactions(false);
+  }
+
   async function loadTransactions(append = false) {
     if (!append) state.txFilters.offset = 0;
+    renderTxPeriodControlsUI();
 
     const params = new URLSearchParams();
     const filterObj = {
       limit: state.txFilters.limit,
       offset: state.txFilters.offset
     };
-    if (state.txFilters.scopePeriod) {
-      params.set("year", String(state.year));
-      filterObj.year = state.year;
-      if (state.mode === "monthly") {
-        params.set("month", String(state.month));
-        filterObj.month = state.month;
-      } else if (state.mode === "quarterly") {
-        params.set("quarter", String(state.quarter));
-        filterObj.quarter = state.quarter;
+    if (state.txFilters.periodMode === "month") {
+      params.set("year", String(state.txFilters.year));
+      params.set("month", String(state.txFilters.month));
+      filterObj.year = state.txFilters.year;
+      filterObj.month = state.txFilters.month;
+    } else if (state.txFilters.periodMode === "range") {
+      if (state.txFilters.dateFrom) {
+        params.set("date_from", state.txFilters.dateFrom);
+        filterObj.date_from = state.txFilters.dateFrom;
+      }
+      if (state.txFilters.dateTo) {
+        params.set("date_to", state.txFilters.dateTo);
+        filterObj.date_to = state.txFilters.dateTo;
       }
     }
     if (state.txFilters.card) {
@@ -1104,9 +1185,6 @@
     const todayBtn = $("period-today-btn");
     todayBtn.classList.toggle("hidden", isCurrentPeriod());
     todayBtn.textContent = state.mode === "monthly" ? "이번달" : state.mode === "quarterly" ? "이번분기" : "올해";
-
-    // Sync transactions scope chip label
-    $("tx-scope-label").textContent = state.txFilters.scopePeriod ? getPeriodLabel() : "전체 기간";
   }
 
   function buildDeltaPill(label, diff, pct) {
@@ -1263,7 +1341,7 @@
         if (btn.dataset.heroEeumGo === "tx") {
           jumpToTransactions({ card: "인천e음" });
         } else {
-          switchTab("eeum");
+          openRegisterTab("eeum", "bulk");
         }
       });
     }
@@ -1585,11 +1663,14 @@
 
   /* ================= TRANSACTIONS TAB ================= */
   function renderTransactions() {
-    $("tx-scope-toggle").classList.toggle("active", state.txFilters.scopePeriod);
-    $("tx-scope-label").textContent = state.txFilters.scopePeriod ? getPeriodLabel() : "전체 기간";
+    renderTxPeriodControlsUI();
 
+    const isDefaultMonth =
+      state.txFilters.periodMode === "month" &&
+      state.txFilters.year === now.getFullYear() &&
+      state.txFilters.month === now.getMonth() + 1;
     const hasActiveFilter =
-      !state.txFilters.scopePeriod ||
+      !isDefaultMonth ||
       Boolean(state.txFilters.card) ||
       Boolean(state.txFilters.category) ||
       Boolean(state.txFilters.paymentMethod) ||
@@ -1646,8 +1727,38 @@
     $("tx-load-more-wrap").classList.toggle("hidden", state.txList.length >= state.txTotal);
   }
 
-  function jumpToTransactions({ card = "", category = "", q = "" } = {}) {
-    state.txFilters.scopePeriod = true;
+  function jumpToTransactions({
+    card = "",
+    category = "",
+    q = "",
+    periodMode = null,
+    year = null,
+    month = null,
+    dateFrom = null,
+    dateTo = null
+  } = {}) {
+    if (periodMode) {
+      state.txFilters.periodMode = periodMode;
+      if (year) state.txFilters.year = year;
+      if (month) state.txFilters.month = month;
+      if (dateFrom) state.txFilters.dateFrom = dateFrom;
+      if (dateTo) state.txFilters.dateTo = dateTo;
+    } else if (state.mode === "monthly") {
+      state.txFilters.periodMode = "month";
+      state.txFilters.year = state.year;
+      state.txFilters.month = state.month;
+    } else if (state.mode === "quarterly") {
+      const startM = (state.quarter - 1) * 3 + 1;
+      const endM = startM + 2;
+      const lastDay = new Date(state.year, endM, 0).getDate();
+      state.txFilters.periodMode = "range";
+      state.txFilters.dateFrom = `${state.year}-${pad2(startM)}-01`;
+      state.txFilters.dateTo = `${state.year}-${pad2(endM)}-${pad2(lastDay)}`;
+    } else {
+      state.txFilters.periodMode = "range";
+      state.txFilters.dateFrom = `${state.year}-01-01`;
+      state.txFilters.dateTo = `${state.year}-12-31`;
+    }
     state.txFilters.card = card;
     state.txFilters.category = category;
     state.txFilters.q = q;
@@ -1800,54 +1911,586 @@
     });
   }
 
-  /* ================= 3-WAY SUB-TABS & BULK TEXT ================= */
-  function switchSimSubTab(subTab) {
-    if (subTab === "eeum") {
-      switchTab("eeum");
-      return;
-    }
-    const order = ["bulk", "ocr", "single"];
-    const next = order.includes(subTab) ? subTab : "bulk";
-    state.simSubTab = next;
-    const idx = order.indexOf(next);
-    const ind = $("sim-subtab-indicator");
-    if (ind) ind.style.transform = `translateX(${idx * 100}%)`;
-    document.querySelectorAll(".sim-subtab-btn").forEach((btn) => {
-      const active = btn.dataset.simSubtab === next;
+  /* ================= 등록 탭 (카드 vs 인천e음 · 사진/다건/1건) ================= */
+  function syncRegisterPanelsUI() {
+    const src = state.regSource === "eeum" ? "eeum" : "card";
+    const sub = ["ocr", "bulk", "single"].includes(state.simSubTab) ? state.simSubTab : "bulk";
+
+    // Source indicator (2-way)
+    const srcIdx = src === "eeum" ? 1 : 0;
+    const srcInd = $("reg-source-indicator");
+    if (srcInd) srcInd.style.transform = `translateX(${srcIdx * 100}%)`;
+    document.querySelectorAll(".reg-source-btn").forEach((btn) => {
+      const active = btn.dataset.regSource === src;
       btn.classList.toggle("active", active);
       btn.setAttribute("aria-selected", active ? "true" : "false");
     });
-    document.querySelectorAll(".sim-subtab-panel").forEach((panel) => {
-      panel.classList.toggle("active", panel.id === `sim-panel-${next}`);
+
+    const cardGroup = $("reg-group-card");
+    const eeumGroup = $("reg-group-eeum");
+    if (cardGroup) cardGroup.classList.toggle("active", src === "card");
+    if (eeumGroup) eeumGroup.classList.toggle("active", src === "eeum");
+
+    // Method sub-tab indicator (3-way: ocr | bulk | single)
+    const subOrder = ["ocr", "bulk", "single"];
+    const subIdx = subOrder.indexOf(sub);
+    const subInd = $("sim-subtab-indicator");
+    if (subInd) subInd.style.transform = `translateX(${subIdx * 100}%)`;
+    document.querySelectorAll(".sim-subtab-btn").forEach((btn) => {
+      const active = btn.dataset.simSubtab === sub;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-selected", active ? "true" : "false");
     });
+
+    if (src === "card") {
+      ["ocr", "bulk", "single"].forEach((k) => {
+        const panel = $(`sim-panel-${k}`);
+        if (panel) panel.classList.toggle("active", k === sub);
+      });
+    } else {
+      const multiPanel = $("eeum-reg-panel-multi");
+      const singlePanel = $("eeum-reg-panel-single");
+      const textBlock = $("eeum-text-block");
+      const titleEl = $("eeum-reg-multi-title");
+      const subEl = $("eeum-reg-multi-sub");
+      if (multiPanel) multiPanel.classList.toggle("active", sub !== "single");
+      if (singlePanel) singlePanel.classList.toggle("active", sub === "single");
+      if (textBlock) textBlock.classList.toggle("hidden", sub === "ocr");
+      if (titleEl) {
+        titleEl.textContent =
+          sub === "ocr" ? "📷 인천e음 이용내역 사진 올리기" : "✨ 인천e음 사진 · 텍스트 다건 등록";
+      }
+      if (subEl) {
+        subEl.textContent =
+          sub === "ocr"
+            ? "이용내역 캡처를 올리면 이용내역·캐시(충전)로 구분해 보여드려요. 확인 후 등록하세요!"
+            : "사진 여러 장과 텍스트(라이브 텍스트) 모두 분석해서 이용내역·캐시(충전) 확인 후 등록할 수 있어요!";
+      }
+    }
   }
 
-  /* ================= DEDICATED 인천e음 TAB CONTROLLER ================= */
-  async function loadEeumSummary() {
-    const y = state.year;
-    $("eeum-year-label").textContent = `${y}년 인천e음 누적 사용액`;
-    const qs = new URLSearchParams({ card: "인천e음", year: String(y), limit: "5", offset: "0" });
-    const res = await apiFetch(`/api/transactions?${qs.toString()}`);
-    if (res.authRequired) return;
-    let data = res.ok ? res.data : null;
-    if (!data && res.networkError && Offline) {
-      data = Offline.listTransactions({ card: "인천e음", year: y, limit: 5, offset: 0 });
+  function switchRegSource(source) {
+    state.regSource = source === "eeum" ? "eeum" : "card";
+    syncRegisterPanelsUI();
+  }
+
+  function switchSimSubTab(subTab) {
+    if (subTab === "eeum") {
+      state.regSource = "eeum";
+      state.simSubTab = "bulk";
+      syncRegisterPanelsUI();
+      return;
     }
-    if (!data) return;
-    $("eeum-year-total").textContent = C.formatKRW(data.sum_amount || 0);
-    $("eeum-year-count").textContent = `${Number(data.total || 0).toLocaleString("ko-KR")}건`;
-    renderEeumRecentList(data.items || []);
+    state.simSubTab = ["ocr", "bulk", "single"].includes(subTab) ? subTab : "bulk";
+    syncRegisterPanelsUI();
+  }
+
+  function openRegisterTab(source = "card", subTab = "bulk") {
+    state.regSource = source === "eeum" ? "eeum" : "card";
+    state.simSubTab = ["ocr", "bulk", "single"].includes(subTab) ? subTab : "bulk";
+    switchTab("simulator");
+    syncRegisterPanelsUI();
+  }
+
+  async function handleBulkPhotoFiles(fileList) {
+    const files = Array.from(fileList || []).filter((f) => f && f.type && f.type.startsWith("image/"));
+    if (files.length === 0) {
+      showToast("이미지 파일(JPG, PNG 등)을 선택해 주세요.", true);
+      return;
+    }
+    if (state.bulk.photoBusy) return;
+    state.bulk.photoBusy = true;
+
+    const prog = $("bulk-photo-progress");
+    const progTxt = $("bulk-photo-progress-text");
+    if (prog) prog.classList.remove("hidden");
+    let addedCount = 0;
+
+    try {
+      for (let i = 0; i < files.length; i++) {
+        const f = files[i];
+        if (progTxt) progTxt.textContent = `사진 ${i + 1}/${files.length} 분석 중 (${f.name || "스크린샷"})...`;
+        const b64 = await compressImageToBase64(f);
+        const res = await apiFetch("/api/sms/ocr", {
+          method: "POST",
+          skipWhenOffline: false,
+          timeoutMs: 60000,
+          body: {
+            image_base64: b64,
+            filename: f.name || `photo_${i + 1}.jpg`,
+            auto_save: false
+          }
+        });
+        if (res.authRequired) return;
+        if (!res.ok || !res.data || !res.data.ok) {
+          showToast((res.data && res.data.error) || `${f.name || "사진"} 인식에 실패했습니다.`, true);
+          continue;
+        }
+        const items = Array.isArray(res.data.items) ? res.data.items : [];
+        items.forEach((it, idx) => {
+          const st = it.status === "duplicate" ? "duplicate" : "ready";
+          state.bulk.items.push({
+            bulkId: `bp_${Date.now()}_${i}_${idx}_${Math.random().toString(36).slice(2, 5)}`,
+            status: st,
+            selected: st === "ready",
+            parsed: it.parsed || it.transaction || null,
+            transaction: it.transaction || null
+          });
+          addedCount += 1;
+        });
+      }
+      renderBulkPreview();
+      if (addedCount > 0) {
+        showToast(`사진에서 ${addedCount}건을 다건 목록에 추가했어요! 확인 후 등록해 주세요.`);
+      } else {
+        showToast("사진에서 카드 내역을 찾지 못했어요. 텍스트 붙여넣기도 함께 이용해 보세요.", true);
+      }
+    } finally {
+      state.bulk.photoBusy = false;
+      if (prog) prog.classList.add("hidden");
+    }
+  }
+
+  /* ================= DEDICATED 인천e음 한눈에 대시보드 ================= */
+  function getEeumPeriodLabel() {
+    const ed = state.eeumDash;
+    if (ed.mode === "monthly") return `${ed.year}년 ${ed.month}월`;
+    if (ed.mode === "quarterly") return `${ed.year}년 ${ed.quarter}분기`;
+    return `${ed.year}년`;
+  }
+
+  function isCurrentEeumPeriod() {
+    const ed = state.eeumDash;
+    const cy = now.getFullYear();
+    const cm = now.getMonth() + 1;
+    const cq = Math.floor(now.getMonth() / 3) + 1;
+    if (ed.mode === "monthly") return ed.year === cy && ed.month === cm;
+    if (ed.mode === "quarterly") return ed.year === cy && ed.quarter === cq;
+    return ed.year === cy;
+  }
+
+  function updateEeumPeriodControlsUI() {
+    const ed = state.eeumDash;
+    const modeIdx = ed.mode === "monthly" ? 0 : ed.mode === "quarterly" ? 1 : 2;
+    const ind = $("eeum-segment-indicator");
+    if (ind) ind.style.transform = `translateX(${modeIdx * 100}%)`;
+    document.querySelectorAll(".eeum-mode-btn[data-eeum-mode]").forEach((btn) => {
+      const active = btn.dataset.eeumMode === ed.mode;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-selected", active ? "true" : "false");
+    });
+    const lbl = $("eeum-period-label");
+    if (lbl) lbl.textContent = getEeumPeriodLabel();
+    const todayBtn = $("eeum-period-today-btn");
+    if (todayBtn) {
+      todayBtn.classList.toggle("hidden", isCurrentEeumPeriod());
+      todayBtn.textContent = ed.mode === "monthly" ? "이번달" : ed.mode === "quarterly" ? "이번분기" : "올해";
+    }
+  }
+
+  function stepEeumPeriod(delta) {
+    const ed = state.eeumDash;
+    if (ed.mode === "monthly") {
+      let m = ed.month + delta;
+      let y = ed.year;
+      if (m < 1) {
+        m = 12;
+        y -= 1;
+      } else if (m > 12) {
+        m = 1;
+        y += 1;
+      }
+      ed.year = y;
+      ed.month = m;
+      ed.quarter = Math.floor((m - 1) / 3) + 1;
+    } else if (ed.mode === "quarterly") {
+      let q = ed.quarter + delta;
+      let y = ed.year;
+      if (q < 1) {
+        q = 4;
+        y -= 1;
+      } else if (q > 4) {
+        q = 1;
+        y += 1;
+      }
+      ed.year = y;
+      ed.quarter = q;
+      ed.month = (q - 1) * 3 + 1;
+    } else {
+      ed.year += delta;
+    }
+    loadEeumDashboard();
+  }
+
+  function resetEeumToTodayPeriod() {
+    const ed = state.eeumDash;
+    ed.year = now.getFullYear();
+    ed.month = now.getMonth() + 1;
+    ed.quarter = Math.floor(now.getMonth() / 3) + 1;
+    loadEeumDashboard();
+  }
+
+  function jumpToEeumTransactions({ category = "", q = "", allTime = false } = {}) {
+    const ed = state.eeumDash;
+    if (allTime) {
+      jumpToTransactions({ card: "인천e음", category, q, periodMode: "all" });
+    } else if (ed.mode === "monthly") {
+      jumpToTransactions({ card: "인천e음", category, q, periodMode: "month", year: ed.year, month: ed.month });
+    } else if (ed.mode === "quarterly") {
+      const startM = (ed.quarter - 1) * 3 + 1;
+      const endM = startM + 2;
+      const lastDay = new Date(ed.year, endM, 0).getDate();
+      jumpToTransactions({
+        card: "인천e음",
+        category,
+        q,
+        periodMode: "range",
+        dateFrom: `${ed.year}-${pad2(startM)}-01`,
+        dateTo: `${ed.year}-${pad2(endM)}-${pad2(lastDay)}`
+      });
+    } else {
+      jumpToTransactions({
+        card: "인천e음",
+        category,
+        q,
+        periodMode: "range",
+        dateFrom: `${ed.year}-01-01`,
+        dateTo: `${ed.year}-12-31`
+      });
+    }
+  }
+
+  async function loadEeumDashboard() {
+    const ed = state.eeumDash;
+    updateEeumPeriodControlsUI();
+
+    const qs = new URLSearchParams({
+      year: String(ed.year),
+      month: String(ed.month),
+      quarter: String(ed.quarter),
+      card: "인천e음"
+    });
+    const txQs = new URLSearchParams({ card: "인천e음", limit: "5", offset: "0" });
+
+    const [sumRes, txRes] = await Promise.all([
+      apiFetch(`/api/analytics/summary?${qs.toString()}`),
+      apiFetch(`/api/transactions?${txQs.toString()}`)
+    ]);
+    if (sumRes.authRequired || txRes.authRequired) return;
+
+    let summary = sumRes.ok ? sumRes.data : null;
+    let recent = txRes.ok && txRes.data ? txRes.data.items || [] : null;
+    if (!summary && sumRes.networkError && Offline) {
+      summary = Offline.computeAnalyticsSummary(ed.year, ed.month, ed.quarter, "인천e음");
+    }
+    if (!recent && txRes.networkError && Offline) {
+      recent = Offline.listTransactions({ card: "인천e음", limit: 5, offset: 0 }).items || [];
+    }
+    if (summary) ed.summary = summary;
+    if (recent) ed.recentTx = recent;
+    renderEeumDashboard();
+  }
+
+  // Backward-compatible alias used after saving 인천e음 entries
+  async function loadEeumSummary() {
+    await loadEeumDashboard();
+  }
+
+  function renderEeumDashboard() {
+    updateEeumPeriodControlsUI();
+    const ed = state.eeumDash;
+    if (!ed.summary) return;
+
+    C.hideTooltip($("chart-tooltip"));
+    const mode = ed.mode;
+    const d = ed.summary[mode];
+    if (!d) return;
+
+    // 1. Hero Card
+    const subtitleMap = {
+      monthly: `${ed.month}월 인천e음 사용액`,
+      quarterly: `${ed.year}년 ${ed.quarter}분기 인천e음`,
+      yearly: `${ed.year}년 연간 인천e음`
+    };
+    $("eeum-hero-subtitle").textContent = subtitleMap[mode];
+    $("eeum-hero-tx-count").textContent = `${Number(d.count || 0).toLocaleString("ko-KR")}건`;
+    $("eeum-hero-amount").textContent = C.formatKRW(d.total);
+
+    const deltasEl = $("eeum-hero-deltas");
+    const metricsEl = $("eeum-hero-metrics");
+    const estDeduct30 = Math.round(Math.max(0, Number(d.total || 0)) * 0.3);
+
+    if (mode === "monthly") {
+      deltasEl.innerHTML =
+        buildDeltaPill("전월 대비", d.prev_month_diff, d.prev_month_pct) +
+        buildCompactPctPill("전년 동월", d.prev_year_same_month_diff, d.prev_year_same_month_pct);
+      const cancelSub =
+        Number(d.cancel_count || 0) > 0
+          ? `취소 ${d.cancel_count}건 (${C.formatKRW(Math.abs(d.cancel_total || 0))})`
+          : "하루 평균 인천e음 결제";
+      metricsEl.innerHTML = `
+        <div class="metric-box">
+          <div class="metric-label">일평균 지출</div>
+          <div class="metric-value tabular">${C.formatKRW(d.daily_average)}</div>
+          <div class="metric-sub">${escapeHtml(cancelSub)}</div>
+        </div>
+        <div class="metric-box">
+          <div class="metric-label">체크 30% 공제 대상</div>
+          <div class="metric-value tabular">${C.formatKRW(estDeduct30)}</div>
+          <div class="metric-sub">연말정산 체크카드 합산</div>
+        </div>
+      `;
+    } else if (mode === "quarterly") {
+      deltasEl.innerHTML =
+        buildDeltaPill("전분기 대비", d.prev_quarter_diff, d.prev_quarter_pct) +
+        buildCompactPctPill("전년 동분기", d.prev_year_same_quarter_diff, d.prev_year_same_quarter_pct);
+      metricsEl.innerHTML = `
+        <div class="metric-box">
+          <div class="metric-label">분기 월평균</div>
+          <div class="metric-value tabular">${C.formatKRW(d.monthly_average)}</div>
+          <div class="metric-sub">3개월 평균 사용액</div>
+        </div>
+        <div class="metric-box">
+          <div class="metric-label">체크 30% 공제 대상</div>
+          <div class="metric-value tabular">${C.formatKRW(estDeduct30)}</div>
+          <div class="metric-sub">연말정산 체크카드 합산</div>
+        </div>
+      `;
+    } else {
+      deltasEl.innerHTML = buildDeltaPill("전년 대비", d.prev_year_diff, d.prev_year_pct);
+      const peakStr = d.peak_month ? `${d.peak_month.month}월 (${C.formatKRW(d.peak_month.total)})` : "-";
+      metricsEl.innerHTML = `
+        <div class="metric-box">
+          <div class="metric-label">연간 월평균</div>
+          <div class="metric-value tabular">${C.formatKRW(d.monthly_average)}</div>
+          <div class="metric-sub">최다 지출: ${escapeHtml(peakStr)}</div>
+        </div>
+        <div class="metric-box">
+          <div class="metric-label">체크 30% 공제 대상</div>
+          <div class="metric-value tabular">${C.formatKRW(estDeduct30)}</div>
+          <div class="metric-sub">연말정산 체크카드 합산</div>
+        </div>
+      `;
+    }
+
+    // 2. Charts (mirrors 한눈에)
+    const tooltipEl = $("chart-tooltip");
+    const c1 = $("eeum-chart1-container");
+    const c2 = $("eeum-chart2-container");
+
+    if (mode === "monthly") {
+      $("eeum-chart1-title").textContent = "당월 vs 전월 인천e음 누적 지출";
+      $("eeum-chart1-subtitle").textContent = "일별 누적 소비 페이스를 한눈에 비교해요";
+      $("eeum-chart1-legend").innerHTML = `
+        <span class="legend-item"><span class="legend-swatch" style="background:#0EA5E9"></span>${ed.month}월</span>
+        <span class="legend-item"><span class="legend-swatch dashed"></span>전월</span>
+      `;
+      const series = d.daily_series || [];
+      let cutoffDay = series.length;
+      if (ed.year === now.getFullYear() && ed.month === now.getMonth() + 1) {
+        const lastActive = series.reduce((mx, row) => (Number(row.current) !== 0 ? Math.max(mx, Number(row.day)) : mx), 0);
+        cutoffDay = Math.max(now.getDate(), lastActive);
+      }
+      C.renderCumulativeLineChart(c1, series, {
+        tooltipEl,
+        currentLabel: `${ed.month}월`,
+        prevLabel: "전월",
+        cutoffDay
+      });
+
+      $("eeum-chart2-title").textContent = "최근 6개월 인천e음 추이";
+      $("eeum-chart2-subtitle").textContent = "막대를 눌러 해당 월을 바로 살펴보세요";
+      $("eeum-chart2-legend").innerHTML = "";
+      const recent6 = (d.recent_6_months || []).map((item) => ({
+        ...item,
+        tooltipTitle: `${item.year}년 ${item.month}월`
+      }));
+      const hlIdx = recent6.findIndex((it) => it.year === ed.year && it.month === ed.month);
+      C.renderSingleBarChart(c2, recent6, {
+        tooltipEl,
+        highlightIndex: hlIdx >= 0 ? hlIdx : recent6.length - 1,
+        ariaLabel: "최근 6개월 인천e음 추이",
+        onBarClick: (item) => {
+          if (item.year && item.month) {
+            ed.year = item.year;
+            ed.month = item.month;
+            ed.quarter = Math.floor((item.month - 1) / 3) + 1;
+            loadEeumDashboard();
+          }
+        }
+      });
+    } else if (mode === "quarterly") {
+      const prevYear = ed.year - 1;
+      $("eeum-chart1-title").textContent = `${ed.year}년 vs ${prevYear}년 분기별 인천e음`;
+      $("eeum-chart1-subtitle").textContent = "분기를 누르면 해당 분기로 전환돼요";
+      $("eeum-chart1-legend").innerHTML = `
+        <span class="legend-item"><span class="legend-swatch" style="background:var(--accent)"></span>${ed.year}년</span>
+        <span class="legend-item"><span class="legend-swatch" style="background:var(--chart-prev)"></span>${prevYear}년</span>
+      `;
+      const qComp = d.quarters_comparison || [];
+      const qHl = qComp.findIndex((q) => Number(q.quarter) === ed.quarter);
+      C.renderGroupedBarChart(c1, qComp, {
+        tooltipEl,
+        currentKey: "current_year",
+        prevKey: "prev_year",
+        currentLabel: `${ed.year}년`,
+        prevLabel: `${prevYear}년`,
+        highlightIndex: qHl >= 0 ? qHl : undefined,
+        ariaLabel: "인천e음 분기별 올해 vs 작년 비교",
+        onBarClick: (item) => {
+          if (item.quarter) {
+            ed.quarter = Number(item.quarter);
+            ed.month = (ed.quarter - 1) * 3 + 1;
+            loadEeumDashboard();
+          }
+        }
+      });
+
+      $("eeum-chart2-title").textContent = `${ed.quarter}분기 월별 인천e음 (올해 vs 작년)`;
+      $("eeum-chart2-subtitle").textContent = "월을 누르면 해당 월간 상세로 이동해요";
+      $("eeum-chart2-legend").innerHTML = `
+        <span class="legend-item"><span class="legend-swatch" style="background:var(--accent)"></span>${ed.year}년</span>
+        <span class="legend-item"><span class="legend-swatch" style="background:var(--chart-prev)"></span>${prevYear}년</span>
+      `;
+      C.renderGroupedBarChart(c2, d.months_in_quarter || [], {
+        tooltipEl,
+        currentKey: "total",
+        prevKey: "prev_year_total",
+        currentLabel: `${ed.year}년`,
+        prevLabel: `${prevYear}년`,
+        ariaLabel: "인천e음 선택 분기 내 월별 비교",
+        onBarClick: (item) => {
+          if (item.month) {
+            ed.mode = "monthly";
+            ed.month = Number(item.month);
+            loadEeumDashboard();
+          }
+        }
+      });
+    } else {
+      const prevYear = ed.year - 1;
+      $("eeum-chart1-title").textContent = `1월~12월 월별 인천e음 (${ed.year} vs ${prevYear})`;
+      $("eeum-chart1-subtitle").textContent = "막대(올해)와 주황 선(작년)을 비교해 보세요";
+      $("eeum-chart1-legend").innerHTML = `
+        <span class="legend-item"><span class="legend-swatch" style="background:var(--accent)"></span>${ed.year}년</span>
+        <span class="legend-item"><span class="legend-swatch" style="background:#F59F00"></span>${prevYear}년</span>
+      `;
+      C.renderYearlyMonthlyChart(c1, d.monthly_comparison || [], {
+        tooltipEl,
+        currentLabel: `${ed.year}년`,
+        prevLabel: `${prevYear}년`,
+        onBarClick: (item) => {
+          if (item.month) {
+            ed.mode = "monthly";
+            ed.month = Number(item.month);
+            ed.quarter = Math.floor((item.month - 1) / 3) + 1;
+            loadEeumDashboard();
+          }
+        }
+      });
+
+      $("eeum-chart2-title").textContent = "연도별 인천e음 총 지출 비교";
+      $("eeum-chart2-subtitle").textContent = "연도를 눌러 해당 연간 리포트를 확인하세요";
+      $("eeum-chart2-legend").innerHTML = "";
+      const yTotals = (d.yearly_totals || []).map((yt) => ({
+        ...yt,
+        label: `${yt.year}년`,
+        tooltipTitle: `${yt.year}년 인천e음 총 지출`
+      }));
+      const yHl = yTotals.findIndex((yt) => Number(yt.year) === ed.year);
+      C.renderSingleBarChart(c2, yTotals, {
+        tooltipEl,
+        highlightIndex: yHl >= 0 ? yHl : yTotals.length - 1,
+        ariaLabel: "연도별 인천e음 총 지출 비교",
+        onBarClick: (item) => {
+          if (item.year) {
+            ed.year = Number(item.year);
+            loadEeumDashboard();
+          }
+        }
+      });
+    }
+
+    // 3. Category Donut
+    const donutEl = $("eeum-category-donut");
+    const legendEl = $("eeum-category-legend");
+    const validCats = (d.by_category || []).filter((c) => Number(c.total) > 0);
+    if (validCats.length === 0) {
+      C.renderDonutChart(donutEl, [], { colorMap: CATEGORY_COLORS });
+      legendEl.innerHTML = `<div class="empty-state">해당 기간의 인천e음 카테고리 내역이 없어요.</div>`;
+    } else {
+      legendEl.innerHTML = validCats
+        .map(
+          (cat, idx) => `
+            <div class="cat-legend-row" data-eeum-cat-idx="${idx}" data-eeum-cat-name="${escapeHtml(cat.category)}">
+              <div class="cat-legend-left">
+                <span class="cat-dot" style="background:${getCategoryColor(cat.category)}"></span>
+                <span class="cat-name">${escapeHtml(cat.category)}</span>
+                <span class="cat-pct tabular">${Number(cat.pct || 0).toFixed(1)}%</span>
+              </div>
+              <span class="cat-amt tabular">${C.formatKRW(cat.total)}</span>
+            </div>
+          `
+        )
+        .join("");
+      const rows = Array.from(legendEl.querySelectorAll(".cat-legend-row"));
+      ed.donutCtrl = C.renderDonutChart(donutEl, validCats, {
+        colorMap: CATEGORY_COLORS,
+        onHighlight: (activeIdx) => {
+          rows.forEach((r, idx) => r.classList.toggle("active", idx === activeIdx));
+        },
+        onSelectCategory: (catName) => {
+          jumpToEeumTransactions({ category: catName });
+        }
+      });
+      rows.forEach((row, idx) => {
+        row.addEventListener("mouseenter", () => ed.donutCtrl && ed.donutCtrl.highlight(idx));
+        row.addEventListener("mouseleave", () => ed.donutCtrl && ed.donutCtrl.highlight(null));
+        row.addEventListener("click", () => jumpToEeumTransactions({ category: row.dataset.eeumCatName }));
+      });
+    }
+
+    // 4. Top 5 Merchants
+    const mEl = $("eeum-top-merchants");
+    const merchants = d.top_merchants || [];
+    if (merchants.length === 0) {
+      mEl.innerHTML = `<div class="empty-state">해당 기간의 인천e음 가맹점 내역이 없어요.</div>`;
+    } else {
+      mEl.innerHTML = merchants
+        .slice(0, 5)
+        .map(
+          (m, i) => `
+            <div class="merchant-row" data-eeum-merchant="${escapeHtml(m.merchant)}">
+              <div class="merchant-left">
+                <span class="rank-badge ${i === 0 ? "top1" : ""} tabular">${i + 1}</span>
+                <span class="merchant-name">${escapeHtml(m.merchant)}</span>
+              </div>
+              <div class="merchant-right">
+                <div class="merchant-amt tabular">${C.formatKRW(m.total)}</div>
+                <div class="merchant-cnt tabular">${Number(m.count || 0)}회 결제</div>
+              </div>
+            </div>
+          `
+        )
+        .join("");
+      mEl.querySelectorAll(".merchant-row").forEach((row) => {
+        row.addEventListener("click", () => jumpToEeumTransactions({ q: row.dataset.eeumMerchant }));
+      });
+    }
+
+    // 5. Recent 5 인천e음 Transactions
+    renderEeumRecentList(ed.recentTx || []);
   }
 
   function renderEeumRecentList(items) {
     const el = $("eeum-recent-list");
     if (!el) return;
     if (!items || items.length === 0) {
-      el.innerHTML = `<div class="empty-state">아직 등록된 인천e음 내역이 없어요.<br/>위에서 이용내역 사진을 올리거나 간편 입력해 보세요!</div>`;
+      el.innerHTML = `<div class="empty-state">아직 등록된 인천e음 내역이 없어요.<br/><strong>등록 → 인천e음 등록</strong>에서 사진이나 텍스트로 간편하게 올려보세요!</div>`;
       return;
     }
-    el.innerHTML = items.map((tx) => buildTxRowHtml(tx, true)).join("");
-    el.querySelectorAll(".tx-row").forEach((row) => {
+    el.innerHTML = items.map((tx) => renderTransactionRowHTML(tx, true)).join("");
+    el.querySelectorAll(".tx-item").forEach((row) => {
       row.addEventListener("click", () => {
         const tx = items.find((t) => String(t.id) === row.dataset.txId);
         if (tx) openTxModal(tx);
@@ -4751,7 +5394,7 @@
 
     // View all recent tx
     $("view-all-tx-btn").addEventListener("click", () => {
-      state.txFilters.scopePeriod = false;
+      state.txFilters.periodMode = "all";
       state.txFilters.card = "";
       state.txFilters.category = "";
       state.txFilters.paymentMethod = "";
@@ -4764,11 +5407,53 @@
       switchTab("transactions");
     });
 
-    // Transactions tab controls
+    // Transactions tab controls (월별 / 기간별 / 전체 + 텍스트 검색)
     $("btn-add-tx").addEventListener("click", () => openTxModal(null));
-    $("tx-scope-toggle").addEventListener("click", () => {
-      state.txFilters.scopePeriod = !state.txFilters.scopePeriod;
+    document.querySelectorAll("#tx-period-modes .tx-pm-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const nextMode = btn.dataset.txPeriodMode || "month";
+        if (nextMode !== state.txFilters.periodMode) {
+          state.txFilters.periodMode = nextMode;
+          loadTransactions(false);
+        }
+      });
+    });
+    $("tx-month-prev").addEventListener("click", () => stepTxMonth(-1));
+    $("tx-month-next").addEventListener("click", () => stepTxMonth(1));
+    $("tx-month-today").addEventListener("click", () => {
+      state.txFilters.periodMode = "month";
+      state.txFilters.year = now.getFullYear();
+      state.txFilters.month = now.getMonth() + 1;
       loadTransactions(false);
+    });
+    $("tx-month-input").addEventListener("change", (e) => {
+      const val = String(e.target.value || "");
+      const m = val.match(/^(\d{4})-(\d{2})$/);
+      if (m) {
+        state.txFilters.periodMode = "month";
+        state.txFilters.year = Number(m[1]);
+        state.txFilters.month = Number(m[2]);
+        loadTransactions(false);
+      }
+    });
+    $("tx-date-from").addEventListener("change", (e) => {
+      state.txFilters.periodMode = "range";
+      state.txFilters.dateFrom = e.target.value || "";
+      if (state.txFilters.dateTo && state.txFilters.dateFrom && state.txFilters.dateFrom > state.txFilters.dateTo) {
+        state.txFilters.dateTo = state.txFilters.dateFrom;
+      }
+      loadTransactions(false);
+    });
+    $("tx-date-to").addEventListener("change", (e) => {
+      state.txFilters.periodMode = "range";
+      state.txFilters.dateTo = e.target.value || "";
+      if (state.txFilters.dateFrom && state.txFilters.dateTo && state.txFilters.dateTo < state.txFilters.dateFrom) {
+        state.txFilters.dateFrom = state.txFilters.dateTo;
+      }
+      loadTransactions(false);
+    });
+    document.querySelectorAll(".tx-range-preset").forEach((btn) => {
+      btn.addEventListener("click", () => applyTxRangePreset(btn.dataset.rangePreset));
     });
     $("tx-filter-card").addEventListener("change", (e) => {
       state.txFilters.card = e.target.value;
@@ -4795,7 +5480,9 @@
       loadTransactions(false);
     });
     $("tx-filter-reset").addEventListener("click", () => {
-      state.txFilters.scopePeriod = true;
+      state.txFilters.periodMode = "month";
+      state.txFilters.year = now.getFullYear();
+      state.txFilters.month = now.getMonth() + 1;
       state.txFilters.card = "";
       state.txFilters.category = "";
       state.txFilters.paymentMethod = "";
@@ -4811,6 +5498,21 @@
       state.txFilters.offset += state.txFilters.limit;
       loadTransactions(true);
     });
+
+    // Dedicated 인천e음 Dashboard tab controls
+    document.querySelectorAll(".eeum-mode-btn[data-eeum-mode]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const nextMode = btn.dataset.eeumMode;
+        if (nextMode && nextMode !== state.eeumDash.mode) {
+          state.eeumDash.mode = nextMode;
+          loadEeumDashboard();
+        }
+      });
+    });
+    $("eeum-period-prev").addEventListener("click", () => stepEeumPeriod(-1));
+    $("eeum-period-next").addEventListener("click", () => stepEeumPeriod(1));
+    $("eeum-period-today-btn").addEventListener("click", resetEeumToTodayPeriod);
+    $("btn-eeum-go-register").addEventListener("click", () => openRegisterTab("eeum", "bulk"));
 
     // Tax Deduction tab controls (2-Mode Switcher + Year Select + Actual + Simulator)
     renderTaxYearSelect();
@@ -4956,36 +5658,49 @@
     $("btn-pin-lock-now").addEventListener("click", handlePinLockNow);
     $("pin-settings-form").addEventListener("submit", handlePinSettingsSubmit);
 
-    // 4-Way Simulator Sub-Tabs, Bulk Text & 인천e음 controls
+    // 등록 탭: 카드 vs 인천e음 구분 + 사진/다건/1건 전환
+    document.querySelectorAll(".reg-source-btn").forEach((btn) => {
+      btn.addEventListener("click", () => switchRegSource(btn.dataset.regSource));
+    });
     document.querySelectorAll(".sim-subtab-btn").forEach((btn) => {
       btn.addEventListener("click", () => switchSimSubTab(btn.dataset.simSubtab));
     });
+    syncRegisterPanelsUI();
+    renderTxPeriodControlsUI();
+
+    $("btn-single-manual-card").addEventListener("click", () => openTxModal(null));
+    $("bulk-photo-input").addEventListener("change", (e) => {
+      if (e.target.files && e.target.files.length > 0) handleBulkPhotoFiles(e.target.files);
+      e.target.value = "";
+    });
+    const bulkDrop = $("bulk-photo-dropzone");
+    if (bulkDrop) {
+      bulkDrop.addEventListener("dragover", (e) => {
+        e.preventDefault();
+        bulkDrop.classList.add("dragover");
+      });
+      bulkDrop.addEventListener("dragleave", () => bulkDrop.classList.remove("dragover"));
+      bulkDrop.addEventListener("drop", (e) => {
+        e.preventDefault();
+        bulkDrop.classList.remove("dragover");
+        if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+          handleBulkPhotoFiles(e.dataTransfer.files);
+        }
+      });
+    }
     $("btn-bulk-parse").addEventListener("click", handleBulkParse);
     $("btn-bulk-sample").addEventListener("click", handleBulkSample);
     $("btn-bulk-clear").addEventListener("click", handleBulkClear);
     $("btn-bulk-save").addEventListener("click", handleBulkSave);
     $("btn-ocr-send-to-bulk").addEventListener("click", handleOcrSendToBulk);
 
-    // Dedicated 인천e음 tab controls
+    // 인천e음 등록 & 대시보드 바로가기 controls
     $("eeum-manual-date").value = `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())}`;
     populateSelect($("eeum-manual-category"), DEFAULT_CATEGORIES, null, DEFAULT_CATEGORIES[0]);
     updateEeumManualNetPreview();
-    const jumpToEeumTx = () => {
-      state.txFilters.scopePeriod = false;
-      state.txFilters.card = "인천e음";
-      state.txFilters.category = "";
-      state.txFilters.paymentMethod = "";
-      state.txFilters.q = "";
-      $("tx-filter-card").value = "인천e음";
-      $("tx-filter-category").value = "";
-      $("tx-filter-method").value = "";
-      $("tx-search").value = "";
-      $("tx-search-clear").classList.add("hidden");
-      switchTab("transactions");
-    };
-    $("btn-eeum-view-tx").addEventListener("click", jumpToEeumTx);
+    $("btn-eeum-view-tx").addEventListener("click", () => jumpToEeumTransactions({ allTime: true }));
     if ($("btn-eeum-recent-all")) {
-      $("btn-eeum-recent-all").addEventListener("click", jumpToEeumTx);
+      $("btn-eeum-recent-all").addEventListener("click", () => jumpToEeumTransactions({ allTime: true }));
     }
     $("eeum-file-input").addEventListener("change", (e) => {
       if (e.target.files && e.target.files.length > 0) handleEeumOcrFiles(e.target.files);
@@ -5047,7 +5762,7 @@
       }
     });
     document.addEventListener("paste", (e) => {
-      if ((state.tab !== "simulator" && state.tab !== "eeum") || state.auth.locked) return;
+      if (state.tab !== "simulator" || state.auth.locked) return;
       const items = e.clipboardData && e.clipboardData.items;
       if (!items) return;
       const imgs = [];
@@ -5059,8 +5774,10 @@
       }
       if (imgs.length > 0) {
         e.preventDefault();
-        if (state.tab === "eeum") {
+        if (state.regSource === "eeum") {
           handleEeumOcrFiles(imgs);
+        } else if (state.simSubTab === "bulk") {
+          handleBulkPhotoFiles(imgs);
         } else {
           handleOcrFiles(imgs);
         }

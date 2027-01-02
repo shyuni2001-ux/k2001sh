@@ -612,6 +612,17 @@ class TestAnalyticsSummaryMath(LiveServerTestCase):
                 {"total": 0, "count": 0, "pct": 0.0, "other_cards_total": 0},
             )
 
+        # Card-filtered summary (?card=인천e음) for dedicated 인천e음 한눈에 dashboard
+        from urllib.parse import quote
+        st_card, _, eeum_only = self.request_json(
+            "GET", f"/api/analytics/summary?year=2026&month=4&quarter=2&card={quote('인천e음')}"
+        )
+        self.assertEqual(st_card, 200)
+        self.assertEqual(eeum_only["monthly"]["total"], 40_000)
+        self.assertEqual(eeum_only["monthly"]["count"], 2)
+        self.assertEqual(eeum_only["quarterly"]["total"], 100_000)
+        self.assertEqual(eeum_only["yearly"]["total"], 150_000)
+
 
 class TestTransactionsCRUDAndDemoLifecycle(LiveServerTestCase):
     auto_seed = False
@@ -650,11 +661,25 @@ class TestTransactionsCRUDAndDemoLifecycle(LiveServerTestCase):
         self.assertEqual(status, 201)
         tx2_id = c2["transaction"]["id"]
 
-        # GET with filters
+        # GET with filters (month + date_from/date_to range + text search q)
         status, _, by_month = self.request_json("GET", "/api/transactions?year=2026&month=12")
         self.assertEqual(status, 200)
         self.assertEqual(by_month["total"], 1)
         self.assertEqual(by_month["sum_amount"], 6500)
+
+        from urllib.parse import quote
+        status, _, by_range = self.request_json(
+            "GET", f"/api/transactions?date_from=2026-11-01&date_to=2026-11-30&q={quote('무신사')}"
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(by_range["total"], 1)
+        self.assertEqual(by_range["sum_amount"], 120000)
+
+        status, _, by_range_empty = self.request_json(
+            "GET", f"/api/transactions?date_from=2026-12-01&date_to=2026-12-31&q={quote('무신사')}"
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(by_range_empty["total"], 0)
 
         status, _, by_quarter = self.request_json("GET", "/api/transactions?year=2026&quarter=4")
         self.assertEqual(status, 200)

@@ -443,7 +443,7 @@
     return { by_card, by_category, top_merchants };
   }
 
-  function computeAnalyticsSummary(year, month, quarter) {
+  function computeAnalyticsSummary(year, month, quarter, card = "") {
     const today = new Date();
     const selYear = year !== undefined && year !== null ? Number(year) : today.getFullYear();
     const selMonth = Math.max(1, Math.min(12, month !== undefined && month !== null ? Number(month) : today.getMonth() + 1));
@@ -454,7 +454,10 @@
 
     const s = loadStore();
     const budget = Number(s.settings.monthly_budget || 0);
-    const rows = s.transactions || [];
+    const cardFilter = card ? String(card).trim() : "";
+    const rows = cardFilter
+      ? (s.transactions || []).filter((r) => (r.card_company || "") === cardFilter)
+      : (s.transactions || []);
 
     const ymRows = {};
     const yqRows = {};
@@ -718,6 +721,8 @@
     const year = params.year ? Number(params.year) : null;
     const month = params.month ? Number(params.month) : null;
     const quarter = params.quarter ? Number(params.quarter) : null;
+    const dateFrom = params.date_from ? String(params.date_from).trim().slice(0, 10) : "";
+    const dateTo = params.date_to ? String(params.date_to).trim().slice(0, 10) : "";
     const card = params.card ? String(params.card).trim() : "";
     const category = params.category ? String(params.category).trim() : "";
     const paymentMethod = params.payment_method ? String(params.payment_method).trim() : "";
@@ -727,7 +732,10 @@
 
     const filtered = s.transactions
       .filter((tx) => {
+        const ymdStr = String(tx.tx_datetime || "").slice(0, 10);
         const ymd = parseYmd(tx.tx_datetime);
+        if (dateFrom && (!ymdStr || ymdStr < dateFrom)) return false;
+        if (dateTo && (!ymdStr || ymdStr > dateTo)) return false;
         if (year && (!ymd || ymd[0] !== year)) return false;
         if (month && (!ymd || ymd[1] !== month)) return false;
         if (quarter && (!ymd || Math.floor((ymd[1] - 1) / 3) + 1 !== quarter)) return false;

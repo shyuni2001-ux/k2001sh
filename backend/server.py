@@ -1927,6 +1927,16 @@ class LedgerRequestHandler(BaseHTTPRequestHandler):
         year = _parse_optional_int(params, "year")
         month = _parse_optional_int(params, "month")
         quarter = _parse_optional_int(params, "quarter")
+        date_from = (
+            _parse_optional_str(params, "date_from")
+            or _parse_optional_str(params, "start_date")
+            or _parse_optional_str(params, "from")
+        )
+        date_to = (
+            _parse_optional_str(params, "date_to")
+            or _parse_optional_str(params, "end_date")
+            or _parse_optional_str(params, "to")
+        )
         card = _parse_optional_str(params, "card")
         category = _parse_optional_str(params, "category")
         payment_method = _parse_optional_str(params, "payment_method")
@@ -1938,6 +1948,8 @@ class LedgerRequestHandler(BaseHTTPRequestHandler):
             year=year,
             month=month,
             quarter=quarter,
+            date_from=date_from,
+            date_to=date_to,
             card=card,
             category=category,
             payment_method=payment_method,
@@ -2007,11 +2019,13 @@ class LedgerRequestHandler(BaseHTTPRequestHandler):
         year = _parse_optional_int(params, "year")
         month = _parse_optional_int(params, "month")
         quarter = _parse_optional_int(params, "quarter")
+        card = _parse_optional_str(params, "card")
         summary = compute_analytics_summary(
             self.server.db,
             year=year,
             month=month,
             quarter=quarter,
+            card=card,
         )
         self._send_json(HTTPStatus.OK, summary)
 

@@ -1190,6 +1190,8 @@ class Database:
         year: int | None = None,
         month: int | None = None,
         quarter: int | None = None,
+        date_from: str | None = None,
+        date_to: str | None = None,
         card: str | None = None,
         category: str | None = None,
         payment_method: str | None = None,
@@ -1199,6 +1201,18 @@ class Database:
     ) -> dict[str, Any]:
         clauses: list[str] = []
         params: list[Any] = []
+
+        if date_from:
+            df = date_from.strip()[:10]
+            if len(df) == 10:
+                clauses.append("substr(tx_datetime, 1, 10) >= ?")
+                params.append(df)
+
+        if date_to:
+            dt_str = date_to.strip()[:10]
+            if len(dt_str) == 10:
+                clauses.append("substr(tx_datetime, 1, 10) <= ?")
+                params.append(dt_str)
 
         if year is not None:
             clauses.append("substr(tx_datetime, 1, 4) = ?")

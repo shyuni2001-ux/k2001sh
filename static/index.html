@@ -210,16 +210,49 @@
               <circle cx="11" cy="11" r="8"></circle>
               <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
             </svg>
-            <input id="tx-search" class="search-input" type="search" placeholder="가맹점, 카드사, 메모 검색" autocomplete="off" />
+            <input id="tx-search" class="search-input" type="search" placeholder="가맹점, 카드사, 카테고리, 메모 검색" autocomplete="off" />
             <button id="tx-search-clear" class="search-clear hidden" type="button" aria-label="검색어 지우기">×</button>
           </div>
           <button id="btn-add-tx" class="btn-primary-compact" type="button">+ 수동 입력</button>
         </div>
 
+        <!-- Period Lookup Controls: 월별 / 기간별 / 전체 -->
+        <div class="tx-period-card">
+          <div id="tx-period-modes" class="tx-period-modes" role="tablist" aria-label="내역 조회 기간 방식">
+            <button class="tx-pm-btn active" type="button" role="tab" aria-selected="true" data-tx-period-mode="month">월별</button>
+            <button class="tx-pm-btn" type="button" role="tab" aria-selected="false" data-tx-period-mode="range">기간별</button>
+            <button class="tx-pm-btn" type="button" role="tab" aria-selected="false" data-tx-period-mode="all">전체 기간</button>
+          </div>
+
+          <!-- 월별 선택기 -->
+          <div id="tx-month-controls" class="tx-month-controls">
+            <button id="tx-month-prev" class="stepper-btn compact-stepper" type="button" aria-label="이전 달">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"></polyline></svg>
+            </button>
+            <input id="tx-month-input" class="tx-date-input tx-month-input tabular" type="month" aria-label="조회 월 선택" />
+            <button id="tx-month-next" class="stepper-btn compact-stepper" type="button" aria-label="다음 달">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"></polyline></svg>
+            </button>
+            <button id="tx-month-today" class="today-chip hidden" type="button">이번달</button>
+          </div>
+
+          <!-- 기간별(시작일 ~ 종료일) 선택기 -->
+          <div id="tx-range-controls" class="tx-range-controls hidden">
+            <div class="tx-range-row">
+              <input id="tx-date-from" class="tx-date-input tabular" type="date" aria-label="조회 시작일" />
+              <span class="tx-range-sep" aria-hidden="true">~</span>
+              <input id="tx-date-to" class="tx-date-input tabular" type="date" aria-label="조회 종료일" />
+            </div>
+            <div class="tx-range-presets">
+              <button class="preset-chip tx-range-preset" type="button" data-range-preset="7d">최근 1주</button>
+              <button class="preset-chip tx-range-preset" type="button" data-range-preset="1m">최근 1개월</button>
+              <button class="preset-chip tx-range-preset" type="button" data-range-preset="3m">최근 3개월</button>
+              <button class="preset-chip tx-range-preset" type="button" data-range-preset="year">올해 전체</button>
+            </div>
+          </div>
+        </div>
+
         <div class="filter-strip">
-          <button id="tx-scope-toggle" class="filter-chip active" type="button">
-            <span id="tx-scope-label">2026년 12월</span>
-          </button>
           <select id="tx-filter-card" class="filter-select" aria-label="카드사 필터">
             <option value="">전체 카드사</option>
           </select>
@@ -247,145 +280,108 @@
         </div>
       </section>
 
-      <!-- ================= TAB 3: 인천e음 (DEDICATED INCHEON E-EUM TAB) ================= -->
-      <section id="view-eeum" class="tab-view" aria-label="인천e음 전용 관리">
-        <!-- ① 인천e음 현황 요약 카드 -->
-        <article class="card eeum-summary-card">
-          <div class="eeum-head-row">
-            <div>
-              <span class="eeum-badge">인천e음 · 체크 30% 공제</span>
-              <div id="eeum-year-label" class="eeum-year-label">2026년 인천e음 누적 사용액</div>
-            </div>
-            <button id="btn-eeum-view-tx" class="eeum-link-btn" type="button">전체 내역 보기 ›</button>
+      <!-- ================= TAB 3: 인천e음 (한눈에 스타일 전용 대시보드) ================= -->
+      <section id="view-eeum" class="tab-view" aria-label="인천e음 한눈에 대시보드">
+        <!-- Segmented Control + Period Stepper (mirrors 한눈에) -->
+        <div class="period-controls">
+          <div class="segmented-control" role="tablist" aria-label="인천e음 분석 기간 단위">
+            <div id="eeum-segment-indicator" class="segment-indicator" aria-hidden="true"></div>
+            <button class="segment-btn eeum-mode-btn active" type="button" role="tab" aria-selected="true" data-eeum-mode="monthly">월간</button>
+            <button class="segment-btn eeum-mode-btn" type="button" role="tab" aria-selected="false" data-eeum-mode="quarterly">분기</button>
+            <button class="segment-btn eeum-mode-btn" type="button" role="tab" aria-selected="false" data-eeum-mode="yearly">연간</button>
           </div>
-          <div class="eeum-kpi-row">
-            <strong id="eeum-year-total" class="eeum-total tabular">0원</strong>
-            <span id="eeum-year-count" class="eeum-count-pill tabular">0건</span>
-          </div>
-          <p class="card-subtitle" style="margin-top:4px">
-            충전금 실제 결제액(캐시백 사용분 자동 차감)만 집계되며, 한눈에 대시보드 및 연말정산 체크카드 30% 공제에 자동 합산돼요.
-          </p>
-        </article>
-
-        <!-- ② 인천e음 사진·텍스트 분석 (이용내역 / 캐시·충전 구분 후 확인 등록) -->
-        <article class="card">
-          <div class="card-header" style="margin-bottom:10px">
-            <div>
-              <h2 class="card-title">📷 인천e음 이용내역 사진 올리기</h2>
-              <p class="card-subtitle">사진을 올리면 먼저 이용내역·캐시(충전)로 구분해 보여드려요. 확인 후 등록하세요!</p>
-            </div>
-          </div>
-          <input id="eeum-file-input" class="sr-only" type="file" accept="image/*" multiple />
-          <label id="eeum-dropzone" class="ocr-dropzone eeum-dropzone" for="eeum-file-input">
-            <strong class="ocr-drop-title eeum-drop-title">📷 인천e음 이용내역 사진 올리기 (여러 장 가능)</strong>
-            <span class="ocr-drop-sub">미리보기에서 이용내역 · 캐시(충전)를 확인·선택한 뒤 등록해요 · 드래그/⌘V 지원</span>
-          </label>
-
-          <!-- Uploaded 인천e음 Screenshots List -->
-          <div id="eeum-uploads-wrap" class="ocr-uploads-wrap hidden">
-            <div class="ocr-uploads-head">
-              <span id="eeum-uploads-count" class="ocr-uploads-count tabular">업로드한 사진 0장</span>
-              <button id="btn-eeum-clear-uploads" class="text-link-btn muted-link" type="button">전체 비우기</button>
-            </div>
-            <div id="eeum-thumbs" class="ocr-upload-cards"></div>
-          </div>
-
-          <div id="eeum-ocr-progress" class="ocr-progress hidden" role="status" aria-live="polite">
-            <span class="ocr-spinner" aria-hidden="true"></span>
-            <span id="eeum-ocr-progress-text">인천e음 사진 분석 중...</span>
-          </div>
-
-          <div class="divider" style="margin:14px 0"></div>
-
-          <div class="form-group" style="margin-bottom:10px">
-            <label for="eeum-text-input" class="form-label">📝 또는 인천e음 텍스트(라이브 텍스트) 다건 붙여넣기</label>
-            <textarea id="eeum-text-input" class="form-textarea" rows="5" placeholder="송도정육점&#10;14:22 · 결제완료&#10;-25,000원&#10;캐시백 사용 2,500원"></textarea>
-          </div>
-          <div class="bulk-actions-row">
-            <button id="btn-eeum-parse" class="btn-primary eeum-btn flex-1" type="button">인천e음 다건 분석</button>
-            <button id="btn-eeum-sample" class="btn-secondary" type="button">샘플 넣기</button>
-            <button id="btn-eeum-clear" class="btn-ghost" type="button">비우기</button>
-          </div>
-
-          <!-- Unified Preview Card (Filter Tabs: 전체 / 이용내역 / 캐시·충전 + Confirm Upload) -->
-          <div id="eeum-preview-card" class="ocr-results-card hidden">
-            <div class="ocr-results-head">
-              <div id="eeum-preview-summary" class="ocr-results-summary tabular"></div>
-              <span id="eeum-engine-badge" class="ocr-engine-badge">OCR</span>
-            </div>
-            <div id="eeum-ocr-warning" class="ocr-ai-hint hidden" style="margin:0 0 10px"></div>
-
-            <!-- Filter Tabs: 전체 / 이용내역 / 캐시·충전 -->
-            <div id="eeum-kind-tabs" class="eeum-kind-tabs" role="tablist" aria-label="인천e음 항목 구분">
-              <button type="button" class="eeum-kind-btn" data-eeum-kind="all">전체 (0)</button>
-              <button type="button" class="eeum-kind-btn active" data-eeum-kind="usage">이용내역 (0)</button>
-              <button type="button" class="eeum-kind-btn" data-eeum-kind="cash">캐시·충전 (0)</button>
-            </div>
-
-            <div class="eeum-preview-toolbar">
-              <span id="eeum-kind-hint" class="eeum-kind-hint">이용내역만 기본 선택되어 있어요</span>
-              <button id="btn-eeum-toggle-all" class="text-link-btn" type="button">현재 탭 전체 해제</button>
-            </div>
-
-            <div id="eeum-preview-list" class="ocr-results-list"></div>
-            <div id="eeum-save-wrap" class="ocr-preview-actions hidden">
-              <button id="btn-eeum-save" class="btn-primary eeum-btn full-width" type="button">
-                선택한 0건 인천e음 등록하기
-              </button>
-            </div>
-          </div>
-        </article>
-
-        <!-- ③ 인천e음 1건 간편 입력 (캐시백 자동 차감 계산기) -->
-        <article class="card">
-          <div class="card-header" style="margin-bottom:10px">
-            <div>
-              <h2 class="card-title">⚡ 인천e음 1건 간편 입력</h2>
-              <p class="card-subtitle">총 금액과 캐시백 사용액을 넣으면 실제 충전금 결제액을 자동 계산해요</p>
-            </div>
-          </div>
-          <form id="eeum-manual-form">
-            <div class="form-group">
-              <label for="eeum-manual-merchant" class="form-label">가맹점명</label>
-              <input id="eeum-manual-merchant" class="form-input" type="text" required placeholder="예: 송도정육점, 파리바게뜨" />
-            </div>
-            <div class="form-row-2">
-              <div class="form-group">
-                <label for="eeum-manual-total" class="form-label">총 결제금액 (원)</label>
-                <input id="eeum-manual-total" class="form-input tabular" type="number" inputmode="numeric" min="1" required placeholder="25000" />
-              </div>
-              <div class="form-group">
-                <label for="eeum-manual-cashback" class="form-label">캐시백 사용액 (원)</label>
-                <input id="eeum-manual-cashback" class="form-input tabular" type="number" inputmode="numeric" min="0" value="0" placeholder="0" />
-              </div>
-            </div>
-            <div id="eeum-manual-net-preview" class="eeum-net-preview tabular">
-              실제 충전금 결제액 (30% 공제): 0원
-            </div>
-            <div class="form-row-2">
-              <div class="form-group">
-                <label for="eeum-manual-date" class="form-label">결제 날짜</label>
-                <input id="eeum-manual-date" class="form-input tabular" type="date" required />
-              </div>
-              <div class="form-group">
-                <label for="eeum-manual-category" class="form-label">카테고리</label>
-                <select id="eeum-manual-category" class="form-select"></select>
-              </div>
-            </div>
-            <button id="btn-eeum-manual-save" class="btn-primary eeum-btn full-width" type="submit">
-              인천e음 바로 등록
+          <div class="period-stepper">
+            <button id="eeum-period-prev" class="stepper-btn" type="button" aria-label="이전 기간">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"></polyline></svg>
             </button>
-          </form>
+            <div class="period-label-wrap">
+              <span id="eeum-period-label" class="period-label tabular">2026년 12월</span>
+              <button id="eeum-period-today-btn" class="today-chip hidden" type="button">이번달</button>
+            </div>
+            <button id="eeum-period-next" class="stepper-btn" type="button" aria-label="다음 기간">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"></polyline></svg>
+            </button>
+          </div>
+        </div>
+
+        <!-- 인천e음 Hero Summary Card -->
+        <article class="card hero-card eeum-summary-card">
+          <div class="hero-top-row">
+            <div class="eeum-hero-title-wrap">
+              <span class="eeum-badge" style="margin-bottom:0">🔵 인천e음 · 체크 30% 공제</span>
+              <span id="eeum-hero-subtitle" class="hero-subtitle">12월 인천e음 지출</span>
+            </div>
+            <span id="eeum-hero-tx-count" class="eeum-count-pill tabular">0건</span>
+          </div>
+          <div id="eeum-hero-amount" class="hero-amount tabular">0원</div>
+          <div id="eeum-hero-deltas" class="delta-row"></div>
+          <div id="eeum-hero-metrics" class="metrics-grid"></div>
+          <div class="hero-eeum-strip">
+            <span>충전금 실제 결제액(캐시백 자동 차감)만 집계돼요</span>
+            <div class="eeum-strip-actions">
+              <button id="btn-eeum-go-register" type="button" class="hero-eeum-action">+ 등록 ›</button>
+              <button id="btn-eeum-view-tx" type="button" class="hero-eeum-action">내역 ›</button>
+            </div>
+          </div>
         </article>
 
-        <!-- ④ 최근 등록된 인천e음 내역 (최대 5건) -->
+        <!-- Primary Interactive Comparison Chart -->
+        <article class="card chart-card">
+          <div class="card-header">
+            <div>
+              <h2 id="eeum-chart1-title" class="card-title">당월 vs 전월 인천e음 누적 지출</h2>
+              <p id="eeum-chart1-subtitle" class="card-subtitle">일별 누적 소비 페이스 비교</p>
+            </div>
+            <div id="eeum-chart1-legend" class="chart-legend"></div>
+          </div>
+          <div id="eeum-chart1-container" class="chart-box"></div>
+        </article>
+
+        <!-- Secondary Interactive Comparison Chart -->
+        <article class="card chart-card">
+          <div class="card-header">
+            <div>
+              <h2 id="eeum-chart2-title" class="card-title">최근 6개월 인천e음 추이</h2>
+              <p id="eeum-chart2-subtitle" class="card-subtitle">막대를 눌러 해당 기간을 살펴보세요</p>
+            </div>
+            <div id="eeum-chart2-legend" class="chart-legend"></div>
+          </div>
+          <div id="eeum-chart2-container" class="chart-box"></div>
+        </article>
+
+        <!-- Category Donut + Legend -->
+        <article class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">인천e음 카테고리별 지출</h2>
+              <p class="card-subtitle">항목을 눌러 인천e음 세부 내역을 확인하세요</p>
+            </div>
+          </div>
+          <div class="donut-layout">
+            <div id="eeum-category-donut" class="donut-box"></div>
+            <div id="eeum-category-legend" class="category-legend"></div>
+          </div>
+        </article>
+
+        <!-- Top 5 Merchants -->
+        <article class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">인천e음 많이 쓴 가맹점 TOP 5</h2>
+              <p class="card-subtitle">가장 많이 결제한 지역 가맹점</p>
+            </div>
+          </div>
+          <div id="eeum-top-merchants" class="merchant-list"></div>
+        </article>
+
+        <!-- Recent 5 인천e음 Transactions -->
         <article class="card">
           <div class="card-header">
             <div>
               <h2 class="card-title">최근 인천e음 내역</h2>
               <p class="card-subtitle">항목을 누르면 금액·카테고리를 바로 수정할 수 있어요</p>
             </div>
-            <button id="btn-eeum-recent-all" class="eeum-link-btn" type="button">더 보기 ›</button>
+            <button id="btn-eeum-recent-all" class="eeum-link-btn" type="button">전체 보기 ›</button>
           </div>
           <div id="eeum-recent-list" class="recent-tx-list"></div>
         </article>
@@ -810,188 +806,346 @@
         </div>
       </section>
 
-      <!-- ================= TAB 5: 등록 (BULK TEXT / OCR / SINGLE SMS) ================= -->
-      <section id="view-simulator" class="tab-view" aria-label="카드 내역 다건 등록 및 테스트">
-        <!-- 3-Way Sub-Tab Segmented Control -->
+      <!-- ================= TAB 5: 등록 (카드 vs 인천e음 구분 · 사진/다건/1건) ================= -->
+      <section id="view-simulator" class="tab-view" aria-label="카드 및 인천e음 등록">
+        <!-- Top 2-Way Source Switcher: 일반 카드 vs 인천e음 -->
+        <div class="segmented-control reg-source-control" role="tablist" aria-label="등록 대상 선택">
+          <div id="reg-source-indicator" class="segment-indicator reg-source-indicator" aria-hidden="true"></div>
+          <button class="segment-btn reg-source-btn active" type="button" role="tab" aria-selected="true" data-reg-source="card">💳 카드 등록</button>
+          <button class="segment-btn reg-source-btn eeum-source-btn" type="button" role="tab" aria-selected="false" data-reg-source="eeum">🔵 인천e음 등록</button>
+        </div>
+
+        <!-- 3-Way Method Sub-Tab Switcher (공통: 사진 올리기 / 다건(사진·텍스트) / 1건 등록) -->
         <div class="segmented-control sim-subtab-control" role="tablist" aria-label="등록 방식 선택">
           <div id="sim-subtab-indicator" class="segment-indicator sim-subtab-indicator" aria-hidden="true"></div>
-          <button class="segment-btn sim-subtab-btn active" type="button" role="tab" aria-selected="true" data-sim-subtab="bulk">텍스트 다건</button>
-          <button class="segment-btn sim-subtab-btn" type="button" role="tab" aria-selected="false" data-sim-subtab="ocr">사진 업로드</button>
-          <button class="segment-btn sim-subtab-btn" type="button" role="tab" aria-selected="false" data-sim-subtab="single">단건 테스트</button>
+          <button class="segment-btn sim-subtab-btn" type="button" role="tab" aria-selected="false" data-sim-subtab="ocr">사진 올리기</button>
+          <button class="segment-btn sim-subtab-btn active" type="button" role="tab" aria-selected="true" data-sim-subtab="bulk">다건 (사진·텍스트)</button>
+          <button class="segment-btn sim-subtab-btn" type="button" role="tab" aria-selected="false" data-sim-subtab="single">1건 등록</button>
         </div>
 
-        <!-- SUB-TAB 1 (DEFAULT): 텍스트 다건 등록 -->
-        <div id="sim-panel-bulk" class="sim-subtab-panel active">
-          <article class="card">
-            <div class="sim-intro-head">
-              <span class="sim-badge ocr-badge">✨ 가장 정확 · 다건 일괄 등록</span>
-              <h2 class="card-title">텍스트로 여러 건 한 번에 등록</h2>
-            </div>
-            <div class="bulk-tip-banner">
-              💡 아이폰 사진첩에서 스크린샷 글자를 길게 눌러 <strong>복사(라이브 텍스트)</strong> 후 아래에 붙여넣으면 사진 OCR보다 훨씬 정확하게 여러 건이 한 번에 등록됩니다!
-            </div>
-
-            <div class="form-group" style="margin-bottom:10px">
-              <label for="bulk-text-input" class="form-label">카드 승인 문자 · 카드앱 복사 텍스트 · 간단 메모(줄바꿈 구분)</label>
-              <textarea id="bulk-text-input" class="form-textarea" rows="8" placeholder="여러 건을 한꺼번에 붙여넣으세요!&#10;&#10;예시 1) [Web발신] 카드 문자 여러 개&#10;예시 2) 카드앱 이용내역 복사&#10;예시 3) 간단 입력:&#10;12/31 스타벅스 6,500원&#10;2026-12-31, 쿠팡, 45900, 신한카드"></textarea>
-            </div>
-
-            <div class="bulk-actions-row">
-              <button id="btn-bulk-parse" class="btn-primary flex-1" type="button">다건 분석 미리보기</button>
-              <button id="btn-bulk-sample" class="btn-secondary" type="button">샘플 4건 넣기</button>
-              <button id="btn-bulk-clear" class="btn-ghost" type="button">비우기</button>
-            </div>
-
-            <!-- Interactive Bulk Preview Card -->
-            <div id="bulk-preview-card" class="ocr-results-card hidden">
-              <div class="ocr-results-head">
-                <div id="bulk-preview-summary" class="ocr-results-summary tabular"></div>
+        <!-- ========== GROUP A: 일반 카드 등록 ========== -->
+        <div id="reg-group-card" class="reg-source-group active">
+          <!-- CARD SUB-TAB 1: 다건 (사진 + 텍스트 둘 다 가능) -->
+          <div id="sim-panel-bulk" class="sim-subtab-panel active">
+            <article class="card">
+              <div class="sim-intro-head">
+                <span class="sim-badge ocr-badge">✨ 사진 · 텍스트 다건 일괄 등록</span>
+                <h2 class="card-title">카드 내역 여러 건 한 번에 등록</h2>
               </div>
-              <div id="bulk-preview-list" class="ocr-results-list"></div>
-              <div id="bulk-save-wrap" class="ocr-preview-actions hidden">
-                <button id="btn-bulk-save" class="btn-primary full-width" type="button">
-                  선택한 0건 한 번에 등록하기
-                </button>
+              <div class="bulk-tip-banner">
+                💡 <strong>스크린샷 사진 여러 장</strong>을 올리거나, 아이폰 사진첩 글자를 복사(라이브 텍스트)해 <strong>텍스트로 붙여넣어</strong> 한 번에 확인·등록할 수 있어요!
               </div>
-            </div>
-          </article>
-        </div>
 
-        <!-- SUB-TAB 2: 사진(스크린샷) OCR -->
-        <div id="sim-panel-ocr" class="sim-subtab-panel">
-          <!-- Screenshot / Photo Multi-Transaction Auto-Upload Card -->
-          <article class="card ocr-card">
-            <div class="ocr-card-head">
-              <div>
-                <span class="sim-badge ocr-badge">📷 사진 자동 인식 · 다건 지원</span>
-                <h2 class="card-title">사진(스크린샷)으로 자동 업로드</h2>
-              </div>
-            </div>
-            <p class="card-subtitle">
-              카드 승인 문자 캡처나 카드사 이용내역 사진(1건~여러 건 포함, 여러 장 동시 선택 가능)을 올리면 자동으로 인식해 등록해 드려요.
-            </p>
-            <div id="ocr-ai-hint" class="ocr-ai-hint">
-              💡 사진 인식을 99% 정밀도로 높이려면 <strong>연동</strong> 탭에서 무료 Gemini API 키를 등록하거나, <strong>텍스트 다건 등록</strong>에서 아이폰 라이브 텍스트를 붙여넣어 보세요.
-            </div>
-
-            <div class="ocr-toggle-row">
-              <div class="ocr-toggle-info">
-                <div class="setting-name">사진 올리면 바로 자동 등록</div>
-                <div class="setting-desc">끄면 인식 결과를 먼저 확인·선택한 뒤 등록할 수 있어요</div>
-              </div>
-              <label class="ios-switch" aria-label="사진 올리면 바로 자동 등록">
-                <input id="ocr-auto-save" type="checkbox" checked />
-                <span class="ios-slider"></span>
+              <!-- Multi-Image Add Zone inside Bulk Tab -->
+              <input id="bulk-photo-input" class="sr-only" type="file" accept="image/*" multiple />
+              <label id="bulk-photo-dropzone" class="ocr-dropzone compact-dropzone" for="bulk-photo-input">
+                <strong class="ocr-drop-title">📷 사진(스크린샷) 여러 장 추가해서 다건 분석</strong>
+                <span class="ocr-drop-sub">앨범에서 여러 장 선택 · 드래그 · 붙여넣기(⌘V) 지원</span>
               </label>
-            </div>
 
-            <input id="ocr-file-input" class="sr-only" type="file" accept="image/*" multiple />
-            <label id="ocr-dropzone" class="ocr-dropzone" for="ocr-file-input">
-              <span class="ocr-drop-icon" aria-hidden="true">
-                <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <rect x="3" y="5" width="18" height="14" rx="3"></rect>
-                  <circle cx="8.5" cy="10.5" r="1.5"></circle>
-                  <path d="M21 15l-4.5-4.5L7 19"></path>
-                </svg>
-              </span>
-              <strong class="ocr-drop-title">사진 선택 / 여러 장 가능 (앨범 · 스크린샷)</strong>
-              <span class="ocr-drop-sub">아이폰 사진첩 · 드래그 앤 드롭 · Mac 붙여넣기(⌘V) 지원</span>
-            </label>
-
-            <!-- Uploaded Screenshots List (Delete ANY screenshot: success or failed) -->
-            <div id="ocr-uploads-wrap" class="ocr-uploads-wrap hidden">
-              <div class="ocr-uploads-head">
-                <span id="ocr-uploads-count" class="ocr-uploads-count tabular">업로드한 스크린샷 0장</span>
-                <button id="btn-ocr-clear-all" class="text-link-btn muted-link" type="button">전체 비우기</button>
+              <div id="bulk-photo-progress" class="ocr-progress hidden" role="status" aria-live="polite">
+                <span class="ocr-spinner" aria-hidden="true"></span>
+                <span id="bulk-photo-progress-text">사진에서 여러 건 분석 중...</span>
               </div>
-              <div id="ocr-thumbs" class="ocr-upload-cards"></div>
-            </div>
 
-            <!-- Progress Banner -->
-            <div id="ocr-progress" class="ocr-progress hidden" role="status" aria-live="polite">
-              <span class="ocr-spinner" aria-hidden="true"></span>
-              <span id="ocr-progress-text">사진에서 카드 내역 인식 중...</span>
-            </div>
+              <div class="divider" style="margin:14px 0"></div>
 
-            <!-- OCR Results Area -->
-            <div id="ocr-results-card" class="ocr-results-card hidden">
-              <div class="ocr-results-head">
-                <div id="ocr-results-summary" class="ocr-results-summary tabular"></div>
-                <span id="ocr-engine-badge" class="ocr-engine-badge">OCR</span>
+              <div class="form-group" style="margin-bottom:10px">
+                <label for="bulk-text-input" class="form-label">📝 또는 텍스트 다건 붙여넣기 (승인 문자 · 카드앱 복사 · 간단 메모)</label>
+                <textarea id="bulk-text-input" class="form-textarea" rows="7" placeholder="여러 건을 한꺼번에 붙여넣으세요!&#10;&#10;예시 1) [Web발신] 카드 문자 여러 개&#10;예시 2) 카드앱 이용내역 복사&#10;예시 3) 간단 입력:&#10;12/31 스타벅스 6,500원&#10;2026-12-31, 쿠팡, 45900, 신한카드"></textarea>
               </div>
-              <div id="ocr-results-list" class="ocr-results-list"></div>
-              <div id="ocr-preview-actions" class="ocr-preview-actions hidden">
-                <button id="btn-ocr-save-selected" class="btn-primary full-width" type="button">
-                  선택한 0건 한 번에 등록하기
+
+              <div class="bulk-actions-row">
+                <button id="btn-bulk-parse" class="btn-primary flex-1" type="button">텍스트 다건 분석</button>
+                <button id="btn-bulk-sample" class="btn-secondary" type="button">샘플 4건</button>
+                <button id="btn-bulk-clear" class="btn-ghost" type="button">비우기</button>
+              </div>
+
+              <!-- Interactive Bulk Preview Card -->
+              <div id="bulk-preview-card" class="ocr-results-card hidden">
+                <div class="ocr-results-head">
+                  <div id="bulk-preview-summary" class="ocr-results-summary tabular"></div>
+                </div>
+                <div id="bulk-preview-list" class="ocr-results-list"></div>
+                <div id="bulk-save-wrap" class="ocr-preview-actions hidden">
+                  <button id="btn-bulk-save" class="btn-primary full-width" type="button">
+                    선택한 0건 한 번에 등록하기
+                  </button>
+                </div>
+              </div>
+            </article>
+          </div>
+
+          <!-- CARD SUB-TAB 2: 사진 올리기 (자동 업로드 / OCR 상세) -->
+          <div id="sim-panel-ocr" class="sim-subtab-panel">
+            <!-- Screenshot / Photo Multi-Transaction Auto-Upload Card -->
+            <article class="card ocr-card">
+              <div class="ocr-card-head">
+                <div>
+                  <span class="sim-badge ocr-badge">📷 사진 자동 인식 · 다건 지원</span>
+                  <h2 class="card-title">카드 사진(스크린샷) 바로 올리기</h2>
+                </div>
+              </div>
+              <p class="card-subtitle">
+                카드 승인 문자 캡처나 카드사 이용내역 사진(1건~여러 건 포함, 여러 장 동시 선택 가능)을 올리면 자동으로 인식해 등록해 드려요.
+              </p>
+              <div id="ocr-ai-hint" class="ocr-ai-hint">
+                💡 사진 인식을 99% 정밀도로 높이려면 <strong>연동</strong> 탭에서 무료 Gemini API 키를 등록하거나, <strong>다건 (사진·텍스트)</strong>에서 아이폰 라이브 텍스트를 붙여넣어 보세요.
+              </div>
+
+              <div class="ocr-toggle-row">
+                <div class="ocr-toggle-info">
+                  <div class="setting-name">사진 올리면 바로 자동 등록</div>
+                  <div class="setting-desc">끄면 인식 결과를 먼저 확인·선택한 뒤 등록할 수 있어요</div>
+                </div>
+                <label class="ios-switch" aria-label="사진 올리면 바로 자동 등록">
+                  <input id="ocr-auto-save" type="checkbox" checked />
+                  <span class="ios-slider"></span>
+                </label>
+              </div>
+
+              <input id="ocr-file-input" class="sr-only" type="file" accept="image/*" multiple />
+              <label id="ocr-dropzone" class="ocr-dropzone" for="ocr-file-input">
+                <span class="ocr-drop-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <rect x="3" y="5" width="18" height="14" rx="3"></rect>
+                    <circle cx="8.5" cy="10.5" r="1.5"></circle>
+                    <path d="M21 15l-4.5-4.5L7 19"></path>
+                  </svg>
+                </span>
+                <strong class="ocr-drop-title">사진 선택 / 여러 장 가능 (앨범 · 스크린샷)</strong>
+                <span class="ocr-drop-sub">아이폰 사진첩 · 드래그 앤 드롭 · Mac 붙여넣기(⌘V) 지원</span>
+              </label>
+
+              <!-- Uploaded Screenshots List (Delete ANY screenshot: success or failed) -->
+              <div id="ocr-uploads-wrap" class="ocr-uploads-wrap hidden">
+                <div class="ocr-uploads-head">
+                  <span id="ocr-uploads-count" class="ocr-uploads-count tabular">업로드한 스크린샷 0장</span>
+                  <button id="btn-ocr-clear-all" class="text-link-btn muted-link" type="button">전체 비우기</button>
+                </div>
+                <div id="ocr-thumbs" class="ocr-upload-cards"></div>
+              </div>
+
+              <!-- Progress Banner -->
+              <div id="ocr-progress" class="ocr-progress hidden" role="status" aria-live="polite">
+                <span class="ocr-spinner" aria-hidden="true"></span>
+                <span id="ocr-progress-text">사진에서 카드 내역 인식 중...</span>
+              </div>
+
+              <!-- OCR Results Area -->
+              <div id="ocr-results-card" class="ocr-results-card hidden">
+                <div class="ocr-results-head">
+                  <div id="ocr-results-summary" class="ocr-results-summary tabular"></div>
+                  <span id="ocr-engine-badge" class="ocr-engine-badge">OCR</span>
+                </div>
+                <div id="ocr-results-list" class="ocr-results-list"></div>
+                <div id="ocr-preview-actions" class="ocr-preview-actions hidden">
+                  <button id="btn-ocr-save-selected" class="btn-primary full-width" type="button">
+                    선택한 0건 한 번에 등록하기
+                  </button>
+                </div>
+                <button id="btn-ocr-send-to-bulk" class="btn-secondary full-width" type="button" style="margin-top:10px">
+                  📝 다건 (사진·텍스트) 탭으로 보내기
                 </button>
+                <details id="ocr-raw-text-details" class="ocr-raw-details hidden">
+                  <summary class="ocr-raw-summary">
+                    <span>인식된 원본 텍스트 보기 / 수정해서 다시 인식</span>
+                    <span class="accordion-chevron" aria-hidden="true">▾</span>
+                  </summary>
+                  <div class="ocr-raw-body">
+                    <textarea id="ocr-raw-text-editor" class="form-textarea ocr-raw-editor" rows="6" placeholder="인식된 텍스트를 수정한 뒤 아래 버튼으로 여러 건을 한 번에 다시 인식할 수 있어요."></textarea>
+                    <div class="ocr-raw-actions">
+                      <button id="btn-ocr-reparse" class="btn-primary flex-1" type="button">
+                        수정된 텍스트로 다건 다시 인식
+                      </button>
+                      <button id="btn-ocr-copy-to-sms" class="btn-secondary" type="button">
+                        문자 칸 복사
+                      </button>
+                    </div>
+                  </div>
+                </details>
               </div>
-              <button id="btn-ocr-send-to-bulk" class="btn-secondary full-width" type="button" style="margin-top:10px">
-                📝 텍스트 다건 등록으로 보내기
-              </button>
-              <details id="ocr-raw-text-details" class="ocr-raw-details hidden">
-                <summary class="ocr-raw-summary">
-                  <span>인식된 원본 텍스트 보기 / 수정해서 다시 인식</span>
-                  <span class="accordion-chevron" aria-hidden="true">▾</span>
-                </summary>
-                <div class="ocr-raw-body">
-                  <textarea id="ocr-raw-text-editor" class="form-textarea ocr-raw-editor" rows="6" placeholder="인식된 텍스트를 수정한 뒤 아래 버튼으로 여러 건을 한 번에 다시 인식할 수 있어요."></textarea>
-                  <div class="ocr-raw-actions">
-                    <button id="btn-ocr-reparse" class="btn-primary flex-1" type="button">
-                      수정된 텍스트로 다건 다시 인식
-                    </button>
-                    <button id="btn-ocr-copy-to-sms" class="btn-secondary" type="button">
-                      문자 칸 복사
-                    </button>
+            </article>
+          </div>
+
+          <!-- CARD SUB-TAB 3: 1건 등록 (직접 입력 + 단건 문자 테스트) -->
+          <div id="sim-panel-single" class="sim-subtab-panel">
+            <article class="card">
+              <div class="card-header" style="margin-bottom:8px">
+                <div>
+                  <h2 class="card-title">⚡ 일반 카드 1건 직접 입력</h2>
+                  <p class="card-subtitle">가맹점·금액·카드사·카테고리를 직접 입력해 바로 추가해요</p>
+                </div>
+              </div>
+              <button id="btn-single-manual-card" class="btn-primary full-width" type="button">+ 카드 1건 수동 입력 열기</button>
+            </article>
+
+            <article class="card sim-intro-card">
+              <div class="sim-intro-head">
+                <span class="sim-badge">실시간 웹훅 테스트</span>
+                <h2 class="card-title">카드 승인 문자 단건 시뮬레이터</h2>
+              </div>
+              <p class="card-subtitle">
+                아이폰 단축어가 서버로 보내는 것과 완전히 동일한 경로(<code>POST /api/sms</code>)로 문자를 전송해 실시간 자동 파싱과 대시보드 반영을 바로 체험해 보세요.
+              </p>
+            </article>
+
+            <article class="card">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">빠른 샘플 문자 선택</h2>
+                  <p class="card-subtitle">카드사별 실제 형식 · 할부 · 승인취소</p>
+                </div>
+              </div>
+              <div id="sample-sms-chips" class="sample-chips"></div>
+
+              <div class="form-group">
+                <label for="sms-text" class="form-label">카드 승인 문자 내용</label>
+                <textarea id="sms-text" class="form-textarea" rows="5" placeholder="[Web발신]&#10;신한카드(1234) 승인&#10;홍*동님 12/30 14:25&#10;일시불 6,500원 스타벅스 강남역점"></textarea>
+              </div>
+
+              <div class="form-group">
+                <label for="sms-sender" class="form-label">발신번호 <span class="optional-tag">(선택)</span></label>
+                <input id="sms-sender" class="form-input tabular" type="text" placeholder="예: 1544-7200" />
+              </div>
+
+              <!-- Live Parse Preview Card -->
+              <div id="sms-preview-box" class="sms-preview-box empty">
+                <div class="preview-placeholder">샘플 문자를 고르거나 직접 입력하면 실시간으로 파싱 결과를 미리 보여드려요.</div>
+              </div>
+
+              <div class="sim-actions">
+                <button id="btn-send-sms" class="btn-primary full-width" type="button">
+                  승인 문자 수신 시뮬레이션 (즉시 반영)
+                </button>
+                <button id="btn-clear-sms" class="btn-ghost" type="button">입력 지우기</button>
+              </div>
+            </article>
+          </div>
+        </div>
+
+        <!-- ========== GROUP B: 인천e음 등록 ========== -->
+        <div id="reg-group-eeum" class="reg-source-group">
+          <!-- EEUM SUB-TAB 1 & 2: 사진 올리기 / 다건 (사진·텍스트) -->
+          <div id="eeum-reg-panel-multi" class="sim-subtab-panel active">
+            <article class="card">
+              <div class="card-header" style="margin-bottom:10px">
+                <div>
+                  <span class="eeum-badge">인천e음 · 체크 30% 공제</span>
+                  <h2 id="eeum-reg-multi-title" class="card-title">인천e음 사진 · 텍스트 다건 등록</h2>
+                  <p id="eeum-reg-multi-sub" class="card-subtitle">사진이나 텍스트를 분석해 이용내역·캐시(충전)로 구분해 보여드려요. 확인 후 등록하세요!</p>
+                </div>
+              </div>
+
+              <!-- Photo Upload Block (shown in both 사진 올리기 and 다건) -->
+              <div id="eeum-photo-block">
+                <input id="eeum-file-input" class="sr-only" type="file" accept="image/*" multiple />
+                <label id="eeum-dropzone" class="ocr-dropzone eeum-dropzone" for="eeum-file-input">
+                  <strong class="ocr-drop-title eeum-drop-title">📷 인천e음 이용내역 사진 올리기 (여러 장 가능)</strong>
+                  <span class="ocr-drop-sub">미리보기에서 이용내역 · 캐시(충전)를 확인·선택한 뒤 등록해요 · 드래그/⌘V 지원</span>
+                </label>
+
+                <div id="eeum-uploads-wrap" class="ocr-uploads-wrap hidden">
+                  <div class="ocr-uploads-head">
+                    <span id="eeum-uploads-count" class="ocr-uploads-count tabular">업로드한 사진 0장</span>
+                    <button id="btn-eeum-clear-uploads" class="text-link-btn muted-link" type="button">전체 비우기</button>
+                  </div>
+                  <div id="eeum-thumbs" class="ocr-upload-cards"></div>
+                </div>
+
+                <div id="eeum-ocr-progress" class="ocr-progress hidden" role="status" aria-live="polite">
+                  <span class="ocr-spinner" aria-hidden="true"></span>
+                  <span id="eeum-ocr-progress-text">인천e음 사진 분석 중...</span>
+                </div>
+              </div>
+
+              <!-- Text Bulk Block (shown in 다건 (사진·텍스트), hidden in 사진 올리기-only mode) -->
+              <div id="eeum-text-block">
+                <div class="divider" style="margin:14px 0"></div>
+                <div class="form-group" style="margin-bottom:10px">
+                  <label for="eeum-text-input" class="form-label">📝 또는 인천e음 텍스트(라이브 텍스트) 다건 붙여넣기</label>
+                  <textarea id="eeum-text-input" class="form-textarea" rows="5" placeholder="송도정육점&#10;14:22 · 결제완료&#10;-25,000원&#10;캐시백 사용 2,500원"></textarea>
+                </div>
+                <div class="bulk-actions-row">
+                  <button id="btn-eeum-parse" class="btn-primary eeum-btn flex-1" type="button">인천e음 다건 분석</button>
+                  <button id="btn-eeum-sample" class="btn-secondary" type="button">샘플 넣기</button>
+                  <button id="btn-eeum-clear" class="btn-ghost" type="button">비우기</button>
+                </div>
+              </div>
+
+              <!-- Unified Preview Card (Filter Tabs: 전체 / 이용내역 / 캐시·충전 + Confirm Upload) -->
+              <div id="eeum-preview-card" class="ocr-results-card hidden">
+                <div class="ocr-results-head">
+                  <div id="eeum-preview-summary" class="ocr-results-summary tabular"></div>
+                  <span id="eeum-engine-badge" class="ocr-engine-badge">OCR</span>
+                </div>
+                <div id="eeum-ocr-warning" class="ocr-ai-hint hidden" style="margin:0 0 10px"></div>
+
+                <div id="eeum-kind-tabs" class="eeum-kind-tabs" role="tablist" aria-label="인천e음 항목 구분">
+                  <button type="button" class="eeum-kind-btn" data-eeum-kind="all">전체 (0)</button>
+                  <button type="button" class="eeum-kind-btn active" data-eeum-kind="usage">이용내역 (0)</button>
+                  <button type="button" class="eeum-kind-btn" data-eeum-kind="cash">캐시·충전 (0)</button>
+                </div>
+
+                <div class="eeum-preview-toolbar">
+                  <span id="eeum-kind-hint" class="eeum-kind-hint">이용내역만 기본 선택되어 있어요</span>
+                  <button id="btn-eeum-toggle-all" class="text-link-btn" type="button">현재 탭 전체 해제</button>
+                </div>
+
+                <div id="eeum-preview-list" class="ocr-results-list"></div>
+                <div id="eeum-save-wrap" class="ocr-preview-actions hidden">
+                  <button id="btn-eeum-save" class="btn-primary eeum-btn full-width" type="button">
+                    선택한 0건 인천e음 등록하기
+                  </button>
+                </div>
+              </div>
+            </article>
+          </div>
+
+          <!-- EEUM SUB-TAB 3: 1건 등록 (캐시백 자동 차감 계산기) -->
+          <div id="eeum-reg-panel-single" class="sim-subtab-panel">
+            <article class="card">
+              <div class="card-header" style="margin-bottom:10px">
+                <div>
+                  <span class="eeum-badge">인천e음 · 체크 30% 공제</span>
+                  <h2 class="card-title">⚡ 인천e음 1건 간편 입력</h2>
+                  <p class="card-subtitle">총 금액과 캐시백 사용액을 넣으면 실제 충전금 결제액을 자동 계산해요</p>
+                </div>
+              </div>
+              <form id="eeum-manual-form">
+                <div class="form-group">
+                  <label for="eeum-manual-merchant" class="form-label">가맹점명</label>
+                  <input id="eeum-manual-merchant" class="form-input" type="text" required placeholder="예: 송도정육점, 파리바게뜨" />
+                </div>
+                <div class="form-row-2">
+                  <div class="form-group">
+                    <label for="eeum-manual-total" class="form-label">총 결제금액 (원)</label>
+                    <input id="eeum-manual-total" class="form-input tabular" type="number" inputmode="numeric" min="1" required placeholder="25000" />
+                  </div>
+                  <div class="form-group">
+                    <label for="eeum-manual-cashback" class="form-label">캐시백 사용액 (원)</label>
+                    <input id="eeum-manual-cashback" class="form-input tabular" type="number" inputmode="numeric" min="0" value="0" placeholder="0" />
                   </div>
                 </div>
-              </details>
-            </div>
-          </article>
-        </div>
-
-        <!-- SUB-TAB 3: 단건 테스트 -->
-        <div id="sim-panel-single" class="sim-subtab-panel">
-          <article class="card sim-intro-card">
-            <div class="sim-intro-head">
-              <span class="sim-badge">실시간 웹훅 테스트</span>
-              <h2 class="card-title">카드 승인 문자 단건 시뮬레이터</h2>
-            </div>
-            <p class="card-subtitle">
-              아이폰 단축어가 서버로 보내는 것과 완전히 동일한 경로(<code>POST /api/sms</code>)로 문자를 전송해 실시간 자동 파싱과 대시보드 반영을 바로 체험해 보세요.
-            </p>
-          </article>
-
-          <article class="card">
-            <div class="card-header">
-              <div>
-                <h2 class="card-title">빠른 샘플 문자 선택</h2>
-                <p class="card-subtitle">카드사별 실제 형식 · 할부 · 승인취소</p>
-              </div>
-            </div>
-            <div id="sample-sms-chips" class="sample-chips"></div>
-
-            <div class="form-group">
-              <label for="sms-text" class="form-label">카드 승인 문자 내용</label>
-              <textarea id="sms-text" class="form-textarea" rows="5" placeholder="[Web발신]&#10;신한카드(1234) 승인&#10;홍*동님 12/30 14:25&#10;일시불 6,500원 스타벅스 강남역점"></textarea>
-            </div>
-
-            <div class="form-group">
-              <label for="sms-sender" class="form-label">발신번호 <span class="optional-tag">(선택)</span></label>
-              <input id="sms-sender" class="form-input tabular" type="text" placeholder="예: 1544-7200" />
-            </div>
-
-            <!-- Live Parse Preview Card -->
-            <div id="sms-preview-box" class="sms-preview-box empty">
-              <div class="preview-placeholder">샘플 문자를 고르거나 직접 입력하면 실시간으로 파싱 결과를 미리 보여드려요.</div>
-            </div>
-
-            <div class="sim-actions">
-              <button id="btn-send-sms" class="btn-primary full-width" type="button">
-                승인 문자 수신 시뮬레이션 (즉시 반영)
-              </button>
-              <button id="btn-clear-sms" class="btn-ghost" type="button">입력 지우기</button>
-            </div>
-          </article>
+                <div id="eeum-manual-net-preview" class="eeum-net-preview tabular">
+                  실제 충전금 결제액 (30% 공제): 0원
+                </div>
+                <div class="form-row-2">
+                  <div class="form-group">
+                    <label for="eeum-manual-date" class="form-label">결제 날짜</label>
+                    <input id="eeum-manual-date" class="form-input tabular" type="date" required />
+                  </div>
+                  <div class="form-group">
+                    <label for="eeum-manual-category" class="form-label">카테고리</label>
+                    <select id="eeum-manual-category" class="form-select"></select>
+                  </div>
+                </div>
+                <button id="btn-eeum-manual-save" class="btn-primary eeum-btn full-width" type="submit">
+                  인천e음 바로 등록
+                </button>
+              </form>
+            </article>
+          </div>
         </div>
       </section>
 

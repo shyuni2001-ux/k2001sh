@@ -4348,3 +4348,159 @@ body.app-locked #app {
   font-size: 13px;
   white-space: nowrap;
 }
+
+/* ================= REG SOURCE SWITCHER (카드 vs 인천e음) ================= */
+.reg-source-control {
+  grid-template-columns: repeat(2, 1fr);
+}
+
+.reg-source-indicator {
+  width: calc((100% - 8px) / 2);
+}
+
+.reg-source-control .segment-btn {
+  font-size: 13.5px;
+  font-weight: 800;
+  padding: 10px 6px;
+}
+
+.reg-source-control .eeum-source-btn.active {
+  color: #0284C7;
+}
+
+[data-theme="dark"] .reg-source-control .eeum-source-btn.active {
+  color: #38BDF8;
+}
+
+.reg-source-group {
+  display: none;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.reg-source-group.active {
+  display: flex;
+}
+
+.compact-dropzone {
+  padding: 14px 12px;
+}
+
+.eeum-hero-title-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+
+.eeum-strip-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* ================= TRANSACTIONS PERIOD BAR (월별 / 기간별 / 전체) ================= */
+.tx-period-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.tx-period-modes {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 5px;
+  padding: 3px;
+  border-radius: 11px;
+  background: var(--bg-elevated);
+}
+
+.tx-pm-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-tertiary);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 700;
+  padding: 7px 4px;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.tx-pm-btn.active {
+  background: var(--bg-card);
+  color: var(--accent);
+  font-weight: 800;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.08);
+}
+
+[data-theme="dark"] .tx-pm-btn.active {
+  background: #2B3345;
+}
+
+.tx-month-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.compact-stepper {
+  width: 34px;
+  height: 36px;
+  flex-shrink: 0;
+}
+
+.tx-date-input {
+  flex: 1;
+  min-width: 0;
+  height: 36px;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-subtle);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 13.5px;
+  font-weight: 700;
+  padding: 0 10px;
+  outline: none;
+}
+
+.tx-month-input {
+  text-align: center;
+}
+
+.tx-date-input:focus {
+  border-color: var(--accent);
+  background: var(--bg-card);
+}
+
+.tx-range-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tx-range-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.tx-range-sep {
+  color: var(--text-tertiary);
+  font-weight: 700;
+  font-size: 13px;
+  flex-shrink: 0;
+}
+
+.tx-range-presets {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}

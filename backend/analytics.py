@@ -143,6 +143,7 @@ def compute_analytics_summary(
     year: int | None = None,
     month: int | None = None,
     quarter: int | None = None,
+    card: str | None = None,
 ) -> dict[str, Any]:
     """Compute monthly, quarterly, and yearly analytics matching the exact API contract."""
     today = dt.date.today()
@@ -158,6 +159,9 @@ def compute_analytics_summary(
 
     # Fetch all transactions once (fast in-memory aggregation for thousands of rows).
     all_rows = db.fetch_transactions_for_years(years=None)
+    card_filter = (card or "").strip()
+    if card_filter:
+        all_rows = [r for r in all_rows if (r.get("card_company") or "") == card_filter]
 
     # Index rows by (year, month), (year, quarter), year, and (year, month, day).
     ym_rows: dict[tuple[int, int], list[dict[str, Any]]] = defaultdict(list)
