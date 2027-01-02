@@ -1000,6 +1000,8 @@
       await loadDashboard();
       if (state.tab === "transactions") {
         await loadTransactions(false);
+      } else if (state.tab === "eeum") {
+        await loadEeumSummary();
       } else if (state.tab === "tax") {
         await refreshActiveTaxView();
       }
@@ -1261,8 +1263,7 @@
         if (btn.dataset.heroEeumGo === "tx") {
           jumpToTransactions({ card: "인천e음" });
         } else {
-          switchTab("simulator");
-          switchSimSubTab("eeum");
+          switchTab("eeum");
         }
       });
     }
@@ -1799,9 +1800,13 @@
     });
   }
 
-  /* ================= 4-WAY SUB-TABS, BULK TEXT & 인천e음 ================= */
+  /* ================= 3-WAY SUB-TABS & BULK TEXT ================= */
   function switchSimSubTab(subTab) {
-    const order = ["bulk", "ocr", "eeum", "single"];
+    if (subTab === "eeum") {
+      switchTab("eeum");
+      return;
+    }
+    const order = ["bulk", "ocr", "single"];
     const next = order.includes(subTab) ? subTab : "bulk";
     state.simSubTab = next;
     const idx = order.indexOf(next);
@@ -1815,12 +1820,9 @@
     document.querySelectorAll(".sim-subtab-panel").forEach((panel) => {
       panel.classList.toggle("active", panel.id === `sim-panel-${next}`);
     });
-    if (next === "eeum") {
-      loadEeumSummary();
-    }
   }
 
-  /* ================= DEDICATED 인천e음 PANEL CONTROLLER ================= */
+  /* ================= DEDICATED 인천e음 TAB CONTROLLER ================= */
   async function loadEeumSummary() {
     const y = state.year;
     $("eeum-year-label").textContent = `${y}년 인천e음 누적 사용액`;
@@ -1834,6 +1836,23 @@
     if (!data) return;
     $("eeum-year-total").textContent = C.formatKRW(data.sum_amount || 0);
     $("eeum-year-count").textContent = `${Number(data.total || 0).toLocaleString("ko-KR")}건`;
+    renderEeumRecentList(data.items || []);
+  }
+
+  function renderEeumRecentList(items) {
+    const el = $("eeum-recent-list");
+    if (!el) return;
+    if (!items || items.length === 0) {
+      el.innerHTML = `<div class="empty-state">아직 등록된 인천e음 내역이 없어요.<br/>위에서 이용내역 사진을 올리거나 간편 입력해 보세요!</div>`;
+      return;
+    }
+    el.innerHTML = items.map((tx) => buildTxRowHtml(tx, true)).join("");
+    el.querySelectorAll(".tx-row").forEach((row) => {
+      row.addEventListener("click", () => {
+        const tx = items.find((t) => String(t.id) === row.dataset.txId);
+        if (tx) openTxModal(tx);
+      });
+    });
   }
 
   function updateEeumManualNetPreview() {
@@ -4646,6 +4665,8 @@
       loadDashboard();
     } else if (tabName === "transactions") {
       loadTransactions(false);
+    } else if (tabName === "eeum") {
+      loadEeumSummary();
     } else if (tabName === "tax") {
       refreshActiveTaxView();
     } else if (tabName === "setup") {
@@ -4949,7 +4970,7 @@
     $("eeum-manual-date").value = `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())}`;
     populateSelect($("eeum-manual-category"), DEFAULT_CATEGORIES, null, DEFAULT_CATEGORIES[0]);
     updateEeumManualNetPreview();
-    $("btn-eeum-view-tx").addEventListener("click", () => {
+    const jumpToEeumTx = () => {
       state.txFilters.scopePeriod = false;
       state.txFilters.card = "인천e음";
       state.txFilters.category = "";
@@ -4961,11 +4982,32 @@
       $("tx-search").value = "";
       $("tx-search-clear").classList.add("hidden");
       switchTab("transactions");
-    });
+    };
+    $("btn-eeum-view-tx").addEventListener("click", jumpToEeumTx);
+    if ($("btn-eeum-recent-all")) {
+      $("btn-eeum-recent-all").addEventListener("click", jumpToEeumTx);
+    }
     $("eeum-file-input").addEventListener("change", (e) => {
       if (e.target.files && e.target.files.length > 0) handleEeumOcrFiles(e.target.files);
       e.target.value = "";
     });
+    const eeumDropzone = $("eeum-dropzone");
+    if (eeumDropzone) {
+      eeumDropzone.addEventListener("dragover", (e) => {
+        e.preventDefault();
+        eeumDropzone.classList.add("dragover");
+      });
+      eeumDropzone.addEventListener("dragleave", () => {
+        eeumDropzone.classList.remove("dragover");
+      });
+      eeumDropzone.addEventListener("drop", (e) => {
+        e.preventDefault();
+        eeumDropzone.classList.remove("dragover");
+        if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+          handleEeumOcrFiles(e.dataTransfer.files);
+        }
+      });
+    }
     $("btn-eeum-clear-uploads").addEventListener("click", handleClearEeumUploads);
     document.querySelectorAll("#eeum-kind-tabs .eeum-kind-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -5005,7 +5047,7 @@
       }
     });
     document.addEventListener("paste", (e) => {
-      if (state.tab !== "simulator" || state.auth.locked) return;
+      if ((state.tab !== "simulator" && state.tab !== "eeum") || state.auth.locked) return;
       const items = e.clipboardData && e.clipboardData.items;
       if (!items) return;
       const imgs = [];
@@ -5017,7 +5059,11 @@
       }
       if (imgs.length > 0) {
         e.preventDefault();
-        handleOcrFiles(imgs);
+        if (state.tab === "eeum") {
+          handleEeumOcrFiles(imgs);
+        } else {
+          handleOcrFiles(imgs);
+        }
       }
     });
     $("btn-ocr-clear-all").addEventListener("click", handleClearAllOcrUploads);
